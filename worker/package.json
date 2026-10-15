@@ -1,0 +1,15 @@
+{
+  "name": "visabel-worker",
+  "version": "0.1.0",
+  "private": true,
+  "description": "VISABEL deployment worker — polls the API server for jobs and executes builds/deployments.",
+  "main": "src/index.js",
+  "scripts": {
+    "start": "node src/index.js",
+    "dev": "node --watch src/index.js",
+    "test": "node --test --test-concurrency=1 \"test/**/*.test.js\""
+  },
+  "engines": {
+    "node": ">=20"
+  }
+}
