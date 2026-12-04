@@ -6,7 +6,7 @@ const logger = require('./utils/logger');
 async function main() {
   await connectDB();
   const app = createApp();
-  const server = app.listen(config.port, () => {
+  const server = app.listen(config.port,"0.0.0.0", () => {
     logger.info(`VISABEL API listening on http://localhost:${config.port}`);
     logger.info(`Client origin: ${config.clientOrigin}`);
     logger.info(`GitHub integration: ${require('./services/githubService').isConfigured() ? 'configured' : 'not configured (see docs/github-setup.md)'}`);

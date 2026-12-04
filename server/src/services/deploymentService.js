@@ -12,6 +12,7 @@ const jobService = require('./jobService');
 const activityService = require('./activityService');
 const { resolveDeploymentConfig, envScopeAppliesTo } = require('./projectConfig');
 const { canTransition, DEPLOYMENT_STATUSES } = require('../config/constants');
+const failureClassifier = require('./failureClassifier');
 
 const WORKER_ONLINE_MS = 60 * 1000;
 const TERMINAL_STATUSES = ['ready', 'failed', 'stopped', 'cancelled'];
@@ -299,7 +300,15 @@ async function reportJobStatus({ jobId, workerId, update }) {
     };
   }
   if (update.error) {
-    deployment.error = { phase: update.error.phase || to, message: String(update.error.message).slice(0, 2000) };
+    const errMsg = String(update.error.message || '').slice(0, 2000);
+    deployment.error = { phase: update.error.phase || to, message: errMsg };
+    try {
+      const classification = failureClassifier.classify({ phase: deployment.error.phase, message: errMsg, errorMessage: errMsg });
+      if (classification && classification.category) {
+        deployment.error.category = classification.category;
+        deployment.error.explanation = classification.explanation;
+      }
+    } catch {}
   }
   if (TERMINAL_STATUSES.includes(to)) {
     deployment.finishedAt = new Date();
@@ -376,14 +385,22 @@ async function completeJob({ jobId, workerId, status, error }) {
   const subjectId = job.type === 'deploy' ? job.deploymentId : job.targetDeploymentId;
   const deployment = subjectId ? await Deployment.findById(subjectId) : null;
   if (deployment && !TERMINAL_STATUSES.includes(deployment.status)) {
-    if (status === 'failed') {
-      deployment.status = 'failed';
-      deployment.finishedAt = now;
-      deployment.pendingAction = null;
-      deployment.error = deployment.error && deployment.error.message
-        ? deployment.error
-        : { phase: 'worker', message: error || 'Worker reported a failure without details.' };
-      await deployment.save();
+      if (status === 'failed') {
+        deployment.status = 'failed';
+        deployment.finishedAt = now;
+        deployment.pendingAction = null;
+        if (!(deployment.error && deployment.error.message)) {
+          const errMsg = error || 'Worker reported a failure without details.';
+          deployment.error = { phase: 'worker', message: String(errMsg).slice(0, 2000) };
+        }
+        try {
+          const classification = failureClassifier.classify({ phase: deployment.error && deployment.error.phase, message: deployment.error && deployment.error.message });
+          if (classification && classification.category && deployment.error) {
+            deployment.error.category = classification.category;
+            deployment.error.explanation = classification.explanation;
+          }
+        } catch {}
+        await deployment.save();
     } else if (status === 'cancelled') {
       deployment.status = 'cancelled';
       deployment.finishedAt = now;
@@ -413,7 +430,15 @@ async function requeueExpiredJobsOnce() {
         deployment.status = 'failed';
         deployment.finishedAt = new Date();
         deployment.pendingAction = null;
-        deployment.error = { phase: 'timeout', message: 'The worker stopped responding and the job lease expired.' };
+        const timeoutMsg = 'The worker stopped responding and the job lease expired.';
+        deployment.error = { phase: 'timeout', message: timeoutMsg };
+        try {
+          const classification = failureClassifier.classify({ phase: 'timeout', message: timeoutMsg });
+          if (classification && classification.category) {
+            deployment.error.category = classification.category;
+            deployment.error.explanation = classification.explanation;
+          }
+        } catch {}
         await deployment.save();
       }
     }

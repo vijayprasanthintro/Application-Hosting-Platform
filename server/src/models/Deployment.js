@@ -22,6 +22,8 @@ const deploymentSchema = new mongoose.Schema({
   error: {
     phase: { type: String, default: null },
     message: { type: String, default: null },
+    category: { type: String, default: null },
+    explanation: { type: String, default: null },
   },
   healthCheck: {
     status: { type: String, default: null },
