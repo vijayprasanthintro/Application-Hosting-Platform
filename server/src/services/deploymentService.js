@@ -13,6 +13,8 @@ const activityService = require('./activityService');
 const { resolveDeploymentConfig, envScopeAppliesTo } = require('./projectConfig');
 const { canTransition, DEPLOYMENT_STATUSES } = require('../config/constants');
 const failureClassifier = require('./failureClassifier');
+const rootCauseAnalyzer = require('./rootCauseAnalyzer');
+const githubService = require('./githubService');
 
 const WORKER_ONLINE_MS = 60 * 1000;
 const TERMINAL_STATUSES = ['ready', 'failed', 'stopped', 'cancelled'];
@@ -179,6 +181,69 @@ async function deploymentLogSystem(deploymentId, message) {
   }
 }
 
+async function collectProjectSecrets(project) {
+  const secrets = [];
+  for (const entry of (project && project.env) || []) {
+    const value = envCipher.tryDecrypt(entry.valueCipher);
+    if (value) secrets.push(value);
+  }
+  return secrets;
+}
+
+async function analyzeDeploymentFailure(deployment, { workerId } = {}) {
+  try {
+    const project = await Project.findById(deployment.projectId).select('env name');
+    const secrets = await collectProjectSecrets(project);
+    const docs = await DeploymentLog.find({ deploymentId: deployment._id })
+      .sort({ seq: -1 })
+      .limit(rootCauseAnalyzer.MAX_LOG_LINES || 300)
+      .lean();
+    const logs = docs.reverse().map((d) => ({ stream: d.stream, line: d.line }));
+
+    let worker = null;
+    const wid = workerId || deployment.workerId;
+    if (wid) worker = await Worker.findOne({ workerId: wid }).lean();
+
+    const err = deployment.error || {};
+    const result = rootCauseAnalyzer.analyze({
+      error: err,
+      phase: err.phase || null,
+      component: err.component || null,
+      message: err.message || '',
+      category: err.category || null,
+      config: deployment.configSnapshot || null,
+      project: project ? { env: (project.env || []).map((e) => ({ name: e.name, scope: e.scope })) } : null,
+      secrets,
+      logs,
+      worker: worker ? { workerId: worker.workerId, version: worker.version, executor: worker.executor } : null,
+    });
+
+    deployment.rootCauseAnalysis = {
+      analysisStatus: result.analysisStatus,
+      rootCause: result.rootCause,
+      confidence: Number(result.confidence) || 0,
+      evidence: Array.isArray(result.evidence) ? result.evidence.slice(0, 10) : [],
+      suggestedFix: result.suggestedFix,
+      category: err.category || null,
+      phase: err.phase || null,
+      analyzedAt: new Date(),
+    };
+  } catch (analysisErr) {
+    logger.warn('Root cause analysis failed', analysisErr && analysisErr.message ? analysisErr.message : String(analysisErr));
+    const err = deployment.error || {};
+    deployment.rootCauseAnalysis = {
+      analysisStatus: 'insufficient_evidence',
+      rootCause: 'Root cause analysis could not be completed because an internal analysis error occurred.',
+      confidence: 0,
+      evidence: [],
+      suggestedFix: 'Review the full deployment logs and the reported error. If the issue persists, retry the deployment.',
+      category: err.category || null,
+      phase: err.phase || null,
+      analyzedAt: new Date(),
+    };
+  }
+}
+
 async function buildDeployPayload(job, deployment, project) {
   const snapshot = deployment.configSnapshot || resolveDeploymentConfig(project);
   const secrets = [];
@@ -195,9 +260,43 @@ async function buildDeployPayload(job, deployment, project) {
   }
 
   let githubToken = null;
+  let credentialWarning = null;
+  let authDiagnostic = {
+    credentialFound: false,
+    tokenValidation: 'not_checked',
+    repositoryAccess: 'not_applicable',
+    cloneAuthMethod: 'none',
+  };
+
   const user = await User.findById(project.userId).select('+github.tokenCipher');
   if (user && user.github && user.github.connected && user.github.tokenCipher) {
-    githubToken = envCipher.tryDecrypt(user.github.tokenCipher);
+    const decrypted = envCipher.tryDecrypt(user.github.tokenCipher);
+    if (decrypted) {
+      authDiagnostic.credentialFound = true;
+      const inspection = await githubService.inspectToken(decrypted);
+      if (!inspection.ok) {
+        githubToken = null;
+        authDiagnostic.tokenValidation = 'failed';
+        authDiagnostic.repositoryAccess = 'not_applicable';
+        authDiagnostic.cloneAuthMethod = 'none';
+        credentialWarning = 'The stored GitHub credential was rejected by GitHub. Reconnect GitHub or update the token before deploying private repositories.';
+      } else {
+        authDiagnostic.tokenValidation = 'success';
+        const repoAccess = await githubService.inspectRepoAccess(decrypted, project.repoUrl);
+        if (!repoAccess.ok) {
+          githubToken = decrypted;
+          authDiagnostic.repositoryAccess = 'failed';
+          authDiagnostic.cloneAuthMethod = 'bearer_with_basic_fallback';
+          credentialWarning = 'The GitHub token is valid but may have no access to this repository. Check repository permissions if clone fails.';
+        } else {
+          githubToken = decrypted;
+          authDiagnostic.repositoryAccess = 'success';
+          authDiagnostic.cloneAuthMethod = 'bearer_with_basic_fallback';
+        }
+      }
+    } else {
+      credentialWarning = 'Stored GitHub credentials could not be decrypted. Reconnect GitHub.';
+    }
   }
 
   return {
@@ -210,6 +309,9 @@ async function buildDeployPayload(job, deployment, project) {
       repoUrl: project.repoUrl,
       branch: project.branch || 'main',
       githubToken,
+      authenticated: Boolean(githubToken),
+      credentialWarning,
+      authDiagnostic,
     },
     config: snapshot,
     env: envEntries,
@@ -301,7 +403,12 @@ async function reportJobStatus({ jobId, workerId, update }) {
   }
   if (update.error) {
     const errMsg = String(update.error.message || '').slice(0, 2000);
-    deployment.error = { phase: update.error.phase || to, message: errMsg };
+    deployment.error = {
+      phase: update.error.phase || to,
+      message: errMsg,
+      component: update.error.component ? String(update.error.component).slice(0, 100) : null,
+      kind: update.error.kind ? String(update.error.kind).slice(0, 100) : null,
+    };
     try {
       const classification = failureClassifier.classify({ phase: deployment.error.phase, message: errMsg, errorMessage: errMsg });
       if (classification && classification.category) {
@@ -313,7 +420,22 @@ async function reportJobStatus({ jobId, workerId, update }) {
   if (TERMINAL_STATUSES.includes(to)) {
     deployment.finishedAt = new Date();
     deployment.pendingAction = null;
-    await jobService.completeJob(job._id, to === 'failed' ? 'failed' : 'done', update.error ? String(update.error.message) : null);
+    if (to === 'failed') {
+      if (!(deployment.error && deployment.error.message)) {
+        deployment.error = { phase: 'worker', message: 'Worker reported a failure without details.' };
+      }
+      if (!(deployment.error && deployment.error.category)) {
+        try {
+          const classification = failureClassifier.classify({ phase: deployment.error.phase, message: deployment.error.message });
+          if (classification && classification.category) {
+            deployment.error.category = classification.category;
+            deployment.error.explanation = classification.explanation;
+          }
+        } catch {}
+      }
+      await analyzeDeploymentFailure(deployment, { workerId: update.workerId || workerId || deployment.workerId });
+    }
+    await jobService.completeJob(job._id, to === 'failed' ? 'failed' : 'done', update.error ? String(update.error.message) : (deployment.error && deployment.error.message) || null);
     const project = await Project.findById(deployment.projectId).select('name');
     const label = project ? project.name : 'project';
     if (to === 'ready') {
@@ -385,22 +507,25 @@ async function completeJob({ jobId, workerId, status, error }) {
   const subjectId = job.type === 'deploy' ? job.deploymentId : job.targetDeploymentId;
   const deployment = subjectId ? await Deployment.findById(subjectId) : null;
   if (deployment && !TERMINAL_STATUSES.includes(deployment.status)) {
-      if (status === 'failed') {
-        deployment.status = 'failed';
-        deployment.finishedAt = now;
-        deployment.pendingAction = null;
-        if (!(deployment.error && deployment.error.message)) {
-          const errMsg = error || 'Worker reported a failure without details.';
-          deployment.error = { phase: 'worker', message: String(errMsg).slice(0, 2000) };
+    if (status === 'failed') {
+      deployment.status = 'failed';
+      deployment.finishedAt = now;
+      deployment.pendingAction = null;
+      if (!(deployment.error && deployment.error.message)) {
+        const errMsg = error || 'Worker reported a failure without details.';
+        deployment.error = { phase: 'worker', message: String(errMsg).slice(0, 2000) };
+      }
+      try {
+        const classification = failureClassifier.classify({ phase: deployment.error && deployment.error.phase, message: deployment.error && deployment.error.message });
+        if (classification && classification.category && deployment.error) {
+          deployment.error.category = classification.category;
+          deployment.error.explanation = classification.explanation;
         }
-        try {
-          const classification = failureClassifier.classify({ phase: deployment.error && deployment.error.phase, message: deployment.error && deployment.error.message });
-          if (classification && classification.category && deployment.error) {
-            deployment.error.category = classification.category;
-            deployment.error.explanation = classification.explanation;
-          }
-        } catch {}
-        await deployment.save();
+      } catch {}
+      if (!(deployment.rootCauseAnalysis && deployment.rootCauseAnalysis.analysisStatus)) {
+        await analyzeDeploymentFailure(deployment, { workerId });
+      }
+      await deployment.save();
     } else if (status === 'cancelled') {
       deployment.status = 'cancelled';
       deployment.finishedAt = now;
@@ -439,12 +564,19 @@ async function requeueExpiredJobsOnce() {
             deployment.error.explanation = classification.explanation;
           }
         } catch {}
+        await analyzeDeploymentFailure(deployment, { workerId: result.job && result.job.claimedBy ? result.job.claimedBy : null });
         await deployment.save();
       }
     }
   } finally {
     expiredRequeueInFlight = false;
   }
+}
+
+async function renewJobLease({ jobId, workerId }) {
+  const job = await jobService.renewLease(jobId, workerId);
+  if (!job) throw ApiError.forbidden('Job is not claimed by this worker.');
+  return { ok: true, leaseExpiresAt: job.leaseExpiresAt };
 }
 
 async function getDeploymentForWorker(jobId, workerId) {
@@ -456,6 +588,6 @@ async function getDeploymentForWorker(jobId, workerId) {
 module.exports = {
   getWorkerStatus, heartbeat, createDeployment, getDeploymentStatus, getDeploymentLogs,
   cancelDeployment, stopDeployment, restartDeployment, redeployProject, getDeploymentUrl,
-  claimNextJob, reportJobStatus, appendJobLogs, completeJob, requeueExpiredJobsOnce,
+  claimNextJob, reportJobStatus, appendJobLogs, completeJob, renewJobLease, requeueExpiredJobsOnce,
   getDeploymentForWorker, deploymentLogSystem,
 };

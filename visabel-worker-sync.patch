@@ -1,0 +1,1705 @@
+diff --git a/worker/package.json b/worker/package.json
+index af8b70b..daa4eca 100644
+--- a/worker/package.json
++++ b/worker/package.json
+@@ -1,6 +1,6 @@
+ {
+   "name": "visabel-worker",
+-  "version": "0.1.0",
++  "version": "0.3.0",
+   "private": true,
+   "description": "VISABEL deployment worker — polls the API server for jobs and executes builds/deployments.",
+   "main": "src/index.js",
+diff --git a/worker/src/adapters/docker.js b/worker/src/adapters/docker.js
+index 0e75bfa..9342dbe 100644
+--- a/worker/src/adapters/docker.js
++++ b/worker/src/adapters/docker.js
+@@ -6,6 +6,7 @@ const config = require('../config');
+ const { runProcess } = require('../services/process');
+ const { cloneRepository, detectPackageManager, detectFrontendOutput } = require('../services/gitSource');
+ const { healthCheck } = require('../services/healthCheck');
++const tunnel = require('../services/tunnel');
+ 
+ const MEMORY_LIMIT = process.env.DOCKER_MEMORY_LIMIT || '512m';
+ const CPU_LIMIT = process.env.DOCKER_CPUS || '1';
+@@ -32,69 +33,114 @@ function getFreePort() {
+   });
+ }
+ 
+-function buildEnv(entries) {
++// Common frontend build-time API URL variables. When a backend is deployed
++// alongside the frontend we default them to the same-origin "/api" prefix
++// (nginx proxies it to the backend container) unless the user already set one.
++const FRONTEND_API_ENV_VARS = ['VITE_API_URL', 'REACT_APP_API_URL', 'NEXT_PUBLIC_API_URL', 'API_URL'];
++
++function withFrontendApiEnv(envMap) {
++  const env = { ...(envMap || {}) };
++  for (const name of FRONTEND_API_ENV_VARS) {
++    if (env[name] === undefined || env[name] === '') env[name] = '/api';
++  }
++  return env;
++}
++
++// The platform owns the container port: PORT tells the app which port the
++// health check and (in full-stack mode) the nginx upstream will use, and HOST
++// keeps it reachable inside the container network. User-provided values win,
++// but a conflicting PORT is logged so the mismatch is diagnosable.
++function withBackendRuntimeEnv(envMap, port, onLog) {
++  const env = { ...(envMap || {}) };
++  if (env.PORT === undefined || env.PORT === '') env.PORT = String(port);
++  else if (Number(env.PORT) !== Number(port)) {
++    onLog && onLog('system', `[backend] WARNING: PORT=${env.PORT} differs from the configured backend port ${port}. The health check and API proxy use port ${port} — set the backend port to match or remove the PORT override.`);
++  }
++  if (env.HOST === undefined || env.HOST === '') env.HOST = '0.0.0.0';
++  return env;
++}
++
++function buildEnv(entries, component) {
+   const env = {};
+   for (const entry of entries || []) {
+     if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(entry.name)) continue;
++    const scope = entry.scope || 'both';
++    if (scope !== 'both' && scope !== component) continue;
+     env[entry.name] = String(entry.value);
+   }
+   return env;
+ }
+ 
+-function writeNginxConf(contextDir, { spaFallback }) {
++function writeNginxConf(contextDir, { spaFallback, apiUpstream }) {
+   const spa = spaFallback === false ? '' : '        try_files $uri $uri/ /index.html;\n';
++  // In full-stack mode nginx proxies /api/* to the backend container over the
++  // shared deployment network, so the browser only ever talks to one origin.
++  const apiBlock = apiUpstream
++    ? `    location /api/ {
++        proxy_pass ${apiUpstream}/;
++        proxy_http_version 1.1;
++        proxy_set_header Host $host;
++        proxy_set_header X-Real-IP $remote_addr;
++        proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
++        proxy_set_header X-Forwarded-Proto $scheme;
++        proxy_read_timeout 60s;
++    }
++`
++    : '';
+   fs.writeFileSync(path.join(contextDir, 'nginx.conf'), `server {
+     listen 80;
+     server_name _;
+     root /usr/share/nginx/html;
+     index index.html;
+-    location / {
++${apiBlock}    location / {
+ ${spa}    }
+ }
+ `);
+ }
+ 
+-function writeDockerfile(contextDir, { frontend, backend }) {
++function frontendDockerfile(contextDir) {
++  const lines = [
++    `FROM ${NGINX_IMAGE}`,
++    'RUN rm -rf /etc/nginx/conf.d/default.conf',
++    'COPY nginx.conf /etc/nginx/conf.d/default.conf',
++    'COPY __visabel_dist /usr/share/nginx/html',
++    'EXPOSE 80',
++    'CMD ["nginx", "-g", "daemon off;"]',
++  ];
++  fs.writeFileSync(path.join(contextDir, 'Dockerfile'), lines.join('\n') + '\n');
++}
++
++function backendDockerfile(contextDir, { backend, workspaceRoot }) {
++  const root = backend.rootDir || '.';
++  const ws = workspaceRoot || '';
++  const workdir = root === '.' ? '/app' : `/app/${root}`;
++  const installWorkdir = ws && ws !== '.' ? `/app/${ws}` : '/app';
+   const lines = [];
+-  if (frontend) {
+-    const root = frontend.rootDir || '.';
+-    lines.push(`FROM ${NODE_IMAGE} AS build`);
+-    lines.push('WORKDIR /app');
+-    lines.push('COPY . .');
+-    if (root !== '.') lines.push(`WORKDIR /app/${root}`);
+-    lines.push(`RUN ${frontend.installCommand || 'npm install'}`);
+-    if (frontend.buildCommand) lines.push(`RUN ${frontend.buildCommand}`);
+-    lines.push('');
+-    lines.push(`FROM ${NGINX_IMAGE}`);
+-    lines.push('RUN rm -rf /etc/nginx/conf.d/default.conf');
+-    lines.push('COPY nginx.conf /etc/nginx/conf.d/default.conf');
+-    const dist = frontend.outputDir || 'dist';
+-    const prefix = root === '.' ? '' : `${root}/`;
+-    lines.push(`COPY --from=build /app/${prefix}${dist} /usr/share/nginx/html`);
+-    lines.push('EXPOSE 80');
+-    lines.push('CMD ["nginx", "-g", "daemon off;"]');
+-  } else if (backend) {
+-    const root = backend.rootDir || '.';
+-    const workdir = root === '.' ? '/app' : `/app/${root}`;
+-    lines.push(`FROM ${NODE_IMAGE} AS build`);
+-    lines.push('WORKDIR /app');
+-    lines.push('COPY . .');
+-    if (root !== '.') lines.push(`WORKDIR /app/${root}`);
+-    lines.push(`RUN ${backend.installCommand || 'npm install'}`);
+-    if (backend.buildCommand) lines.push(`RUN ${backend.buildCommand}`);
+-    lines.push('');
+-    lines.push(`FROM ${NODE_IMAGE}`);
+-    lines.push('ENV NODE_ENV=production');
++  lines.push(`FROM ${NODE_IMAGE} AS build`);
++  lines.push('WORKDIR /app');
++  lines.push('COPY . .');
++  if (installWorkdir !== '/app') lines.push(`WORKDIR ${installWorkdir}`);
++  lines.push(`RUN ${backend.installCommand || 'npm install'}`);
++  if (ws && ws !== '.' && root !== '.' && root !== ws) lines.push(`WORKDIR /app/${root}`);
++  else if (root !== '.') lines.push(`WORKDIR /app/${root}`);
++  if (backend.buildCommand) lines.push(`RUN ${backend.buildCommand}`);
++  lines.push('');
++  lines.push(`FROM ${NODE_IMAGE}`);
++  lines.push('ENV NODE_ENV=production');
++  if (ws && ws !== '.') {
++    // Workspace installs hoist dependencies to the workspace root; copy the
++    // whole build output so both the root and component node_modules exist.
++    lines.push('COPY --from=build /app /app');
++  } else {
+     lines.push(`WORKDIR ${workdir}`);
+     lines.push(`COPY --from=build ${workdir}/node_modules ./node_modules`);
+     lines.push(`COPY --from=build ${workdir} .`);
+-    lines.push('USER node');
+-    lines.push(`EXPOSE ${backend.port || 3000}`);
+-    const start = (backend.startCommand || 'npm start').replace(/"/g, '\\"');
+-    lines.push(`CMD ["sh", "-c", "${start}"]`);
+-  } else {
+-    throw new Error('No deployable component configured.');
+   }
++  lines.push(`WORKDIR ${workdir}`);
++  lines.push('USER node');
++  lines.push(`EXPOSE ${backend.port || 3000}`);
++  const start = (backend.startCommand || 'npm start').replace(/"/g, '\\"');
++  lines.push(`CMD ["sh", "-c", "${start}"]`);
+   fs.writeFileSync(path.join(contextDir, 'Dockerfile'), lines.join('\n') + '\n');
+ }
+ 
+@@ -116,161 +162,531 @@ async function removeContainer(containerName) {
+   }
+ }
+ 
+-async function deploy({ payload, onLog, onStatus, checkCancelled }) {
+-  const deploymentId = String(payload.deploymentId);
+-  const contextRoot = path.join(config.buildRoot, deploymentId);
+-  const repoDir = path.join(contextRoot, 'repo');
+-  const appConfig = payload.config || {};
++function safeOnLog(onLog) {
++  return typeof onLog === 'function' ? onLog : () => {};
++}
++
++function componentLogger(onLog, component) {
++  const emit = safeOnLog(onLog);
++  return {
++    system: (line) => emit('system', `[${component}] ${line}`),
++    stdout: (line) => emit('stdout', `[${component}] ${line}`),
++    stderr: (line) => emit('stderr', `[${component}] ${line}`),
++  };
++}
++
++/**
++ * Normalizes the two logging shapes used in this adapter into the
++ * (stream, line) callback that runProcess expects:
++ *  - a raw function:            (stream, line) => ...
++ *  - a componentLogger object:  { system, stdout, stderr }
++ * Logger failures are swallowed — a broken log sink must never crash the
++ * worker or abort a build; build output still flows through runProcess.
++ */
++function streamLogger(log) {
++  if (typeof log === 'function') {
++    return (stream, line) => { try { log(stream, line); } catch { /* logging must not break the build */ } };
++  }
++  if (log && typeof log === 'object') {
++    return (stream, line) => {
++      try {
++        const fn = stream === 'stderr' ? log.stderr : stream === 'system' ? log.system : log.stdout;
++        if (typeof fn === 'function') fn(line);
++      } catch { /* logging must not break the build */ }
++    };
++  }
++  return () => {};
++}
+ 
+-  if (appConfig.frontend && appConfig.backend) {
++function assertComponentRoot(repoDir, component, label) {
++  const rootDir = component.rootDir || '';
++  if (!rootDir) return repoDir;
++  const resolved = path.join(repoDir, rootDir);
++  if (!resolved.startsWith(repoDir)) {
++    throw Object.assign(new Error(`The ${label} root directory escapes the repository.`), { phase: 'config', component: label });
++  }
++  const needsPackageJson = Boolean(component.installCommand || component.buildCommand || component.startCommand);
++  if (needsPackageJson && !fs.existsSync(path.join(resolved, 'package.json'))) {
+     throw Object.assign(
+-      new Error('The Docker executor currently deploys frontend-only or backend-only projects. Configure the components separately until full-stack containers land.'),
+-      { phase: 'config' }
++      new Error(`The selected ${label} root directory '${rootDir}' does not contain a package.json file.`),
++      { phase: 'config', component: label }
+     );
+   }
+-  const component = appConfig.frontend || appConfig.backend;
+-  if (!component) throw Object.assign(new Error('Project has no frontend or backend component configured.'), { phase: 'config' });
+-
+-  onLog('system', `Worker ${config.workerId} (docker executor v${config.version}) on ${os.hostname()} starting build.`);
++  return resolved;
++}
+ 
+-  const { commit } = await cloneRepository({
+-    repoUrl: payload.source.repoUrl,
+-    branch: payload.source.branch,
+-    token: payload.source.githubToken,
+-    destDir: repoDir,
+-    onLog,
++async function buildFrontend({ repoDir, contextDir, component, workspaceRoot, envMap, apiUpstream, onLog }) {
++  const log = componentLogger(onLog, 'frontend');
++  const buildDir = path.join(repoDir, component.rootDir || '.');
++  const installDir = workspaceRoot && workspaceRoot !== '.' ? path.join(repoDir, workspaceRoot) : buildDir;
++  const pm = detectPackageManager(installDir);
++  // Full-stack: bake the same-origin /api base URL into the frontend build
++  // unless the user configured their own API URL variable.
++  const effectiveEnv = apiUpstream ? withFrontendApiEnv(envMap) : envMap;
++
++  const installCmd = component.installCommand || pm.install;
++  const buildCmd = component.buildCommand || (component.installCommand ? '' : `${pm.run} build`);
++  log.system(`Installing dependencies in ${workspaceRoot && workspaceRoot !== '.' ? workspaceRoot : (component.rootDir || '.')} (${installCmd}).`);
++  await runProcess('sh', ['-c', installCmd], {
++    cwd: installDir,
++    env: effectiveEnv,
++    onStdout: log.stdout,
++    onStderr: log.stderr,
++    timeoutMs: 20 * 60 * 1000,
+   });
+-  if (await checkCancelled()) throw new CancelledError();
+-
+-  const componentRoot = component.rootDir ? path.join(repoDir, component.rootDir) : repoDir;
+-  if (!componentRoot.startsWith(repoDir)) {
+-    throw Object.assign(new Error('Configured root directory escapes the repository.'), { phase: 'config' });
+-  }
+-
+-  const contextDir = path.join(contextRoot, 'image');
+-  await fs.promises.mkdir(contextDir, { recursive: true });
+-  await fs.promises.cp(repoDir, contextDir, { recursive: true });
+-
+-  const pm = detectPackageManager(componentRoot);
+-  const envMap = buildEnv(payload.env);
+-
+-  if (appConfig.frontend) {
+-    const buildDir = path.join(contextDir, component.rootDir || '.');
+-    const installCmd = component.installCommand || pm.install;
+-    const buildCmd = component.buildCommand || `${pm.run} build`;
+-    onLog('system', `Running build: ${installCmd} && ${buildCmd}`);
+-    await runProcess('sh', ['-c', `${installCmd} && ${buildCmd}`], {
++  if (buildCmd) {
++    log.system(`Running frontend build in ${component.rootDir || '.'} (${buildCmd}).`);
++    await runProcess('sh', ['-c', buildCmd], {
+       cwd: buildDir,
+-      env: envMap,
+-      onStdout: (line) => onLog('stdout', line),
+-      onStderr: (line) => onLog('stderr', line),
++      env: effectiveEnv,
++      onStdout: log.stdout,
++      onStderr: log.stderr,
+       timeoutMs: 20 * 60 * 1000,
+     });
+-    const outputDir = detectFrontendOutput(buildDir, component.outputDir);
+-    onLog('system', `Build output detected at ${component.rootDir ? component.rootDir + '/' : ''}${outputDir}.`);
+-    const distSource = path.join(buildDir, outputDir);
+-    const staged = path.join(contextDir, '__visabel_dist');
+-    await fs.promises.rm(staged, { recursive: true, force: true });
+-    await fs.promises.cp(distSource, staged, { recursive: true });
+-    writeNginxConf(contextDir, { spaFallback: component.spaFallback !== false });
+-    writeDockerfile(contextDir, { frontend: { ...component, rootDir: '.', outputDir: '__visabel_dist' } });
+-  } else {
+-    const installCmd = component.installCommand || pm.install;
+-    onLog('system', `Running install: ${installCmd}`);
+-    await runProcess('sh', ['-c', `${installCmd}${component.buildCommand ? ' && ' + component.buildCommand : ''}`], {
+-      cwd: componentRoot,
++  }
++
++  const outputDir = detectFrontendOutput(buildDir, component.outputDir);
++  const distSource = path.join(buildDir, outputDir);
++  if (component.outputDir && !fs.existsSync(distSource)) {
++    throw Object.assign(
++      new Error(`The configured build output directory '${component.outputDir}' was not produced by the frontend build.`),
++      { phase: 'build', component: 'frontend' }
++    );
++  }
++  log.system(`Build output detected at ${component.rootDir ? component.rootDir + '/' : ''}${outputDir}.`);
++
++  const staged = path.join(contextDir, '__visabel_dist');
++  await fs.promises.rm(staged, { recursive: true, force: true });
++  await fs.promises.cp(distSource, staged, { recursive: true });
++  writeNginxConf(contextDir, { spaFallback: component.spaFallback !== false, apiUpstream });
++  frontendDockerfile(contextDir);
++  return { outputDir };
++}
++
++async function buildBackendImage({ repoDir, contextDir, component, workspaceRoot, envMap, onLog }) {
++  const log = componentLogger(onLog, 'backend');
++  const hasWorkspace = Boolean(workspaceRoot && workspaceRoot !== '.');
++  const componentDir = component.rootDir ? path.join(repoDir, component.rootDir) : repoDir;
++  const installDir = hasWorkspace ? path.join(repoDir, workspaceRoot) : componentDir;
++  const pm = detectPackageManager(installDir);
++  const installCmd = component.installCommand || pm.install;
++  const buildCmd = component.buildCommand;
++
++  log.system(`Installing backend dependencies in ${hasWorkspace ? workspaceRoot : (component.rootDir || '.')} (${installCmd}).`);
++  await runProcess('sh', ['-c', installCmd], {
++    cwd: installDir,
++    env: envMap,
++    onStdout: log.stdout,
++    onStderr: log.stderr,
++    timeoutMs: 20 * 60 * 1000,
++  });
++  if (buildCmd) {
++    log.system(`Running backend build in ${component.rootDir || '.'} (${buildCmd}).`);
++    await runProcess('sh', ['-c', buildCmd], {
++      cwd: componentDir,
+       env: envMap,
+-      onStdout: (line) => onLog('stdout', line),
+-      onStderr: (line) => onLog('stderr', line),
++      onStdout: log.stdout,
++      onStderr: log.stderr,
+       timeoutMs: 20 * 60 * 1000,
+     });
+-    writeDockerfile(contextDir, { backend: component });
+   }
++  backendDockerfile(contextDir, { backend: component, workspaceRoot });
++}
+ 
+-  if (await checkCancelled()) throw new CancelledError();
+-  onStatus('deploying');
+-
+-  const imageName = sanitizeTag(`visabel-${payload.projectName}-${deploymentId}`);
+-  onLog('system', `Building Docker image ${imageName} (limits: memory=${MEMORY_LIMIT}, cpus=${CPU_LIMIT}).`);
+-  await runProcess('docker', ['build', '--memory', MEMORY_LIMIT, '-t', imageName, contextDir], {
+-    onStdout: (line) => onLog('stdout', line),
+-    onStderr: (line) => onLog('stderr', line),
++async function dockerBuild(imageName, contextDir, onLog, _run) {
++  const run = _run || runProcess;
++  const emit = streamLogger(onLog);
++  await run('docker', ['build', '--memory', MEMORY_LIMIT, '-t', imageName, contextDir], {
++    onStdout: (line) => emit('stdout', line),
++    onStderr: (line) => emit('stderr', line),
+     timeoutMs: 25 * 60 * 1000,
+   });
++}
+ 
+-  const containerName = sanitizeTag(`visabel-${deploymentId}`);
+-  if (await removeContainer(containerName)) onLog('system', `Removed previous container ${containerName}.`);
+-
+-  let hostPort;
++async function dockerRun({ imageName, containerName, envMap, portMappings, readOnlyNginx, network, networkAlias }) {
+   const args = ['run', '-d', '--name', containerName,
+     '--memory', MEMORY_LIMIT, '--cpus', CPU_LIMIT, '--pids-limit', '256',
+     '--security-opt', 'no-new-privileges', '--restart', 'unless-stopped'];
++  if (network) {
++    args.push('--network', network);
++    if (networkAlias) args.push('--network-alias', networkAlias);
++  }
+   for (const [key, value] of Object.entries(envMap)) args.push('-e', `${key}=${value}`);
+-
+-  if (appConfig.backend) {
+-    hostPort = appConfig.backend.port || 3000;
+-    args.push('-p', `127.0.0.1:${hostPort}:${hostPort}`);
+-  } else {
+-    hostPort = await getFreePort();
++  for (const mapping of portMappings) args.push('-p', mapping);
++  if (readOnlyNginx) {
+     args.push('--user', '101:101', '--read-only', '--tmpfs', '/var/cache/nginx', '--tmpfs', '/var/run', '--tmpfs', '/tmp');
+-    args.push('-p', `127.0.0.1:${hostPort}:80`);
+   }
+   args.push(imageName);
++  await runProcess('docker', args, { timeoutMs: 60000 });
++}
+ 
+-  onLog('system', `Starting container ${containerName} on port ${hostPort}.`);
+-  await runProcess('docker', args, { onStdout: (line) => onLog('stdout', line), onStderr: (line) => onLog('stderr', line) });
++async function dockerNetworkCreate(name, onLog) {
++  try {
++    await runProcess('docker', ['network', 'create', name], { timeoutMs: 30000 });
++    onLog('system', `Created deployment network ${name}.`);
++    return true;
++  } catch (err) {
++    onLog('system', `Could not create network ${name}: ${err.message}. Containers will use the default bridge.`);
++    return false;
++  }
++}
+ 
+-  const localUrl = `http://127.0.0.1:${hostPort}`;
+-  const checkPath = appConfig.backend ? (appConfig.backend.healthCheckPath || '/') : '/';
+-  const result = await healthCheck(`${localUrl}${checkPath}`, { attempts: 8, delayMs: 2000 });
++async function dockerNetworkRm(name) {
++  try { await runProcess('docker', ['network', 'rm', name], { timeoutMs: 30000 }); } catch { /* best-effort */ }
++}
++
++async function exposeComponent(localUrl, localPort, onLog) {
++  // Prefer a Cloudflare quick tunnel so the deployment gets a stable public
++  // HTTPS URL that works from any network. Falls back to the local URL.
++  if (tunnel.tunnelEnabled()) {
++    try {
++      const t = await tunnel.startTunnel(localPort, { onLog });
++      if (t && t.url) {
++        return { url: t.url, tunnelPid: t.pid, localUrl };
++      }
++    } catch (err) {
++      onLog('system', `Tunnel unavailable (${err.message}). Using local URL.`);
++    }
++  }
++  const publicHost = config.publicHost && config.publicHost !== 'localhost' ? config.publicHost : '127.0.0.1';
++  return { url: `http://${publicHost}:${localPort}`, tunnelPid: null, localUrl };
++}
+ 
+-  const runtimeLogs = await safeDockerLogs(containerName, 60);
+-  for (const line of runtimeLogs) onLog('stdout', `[runtime] ${line}`);
++async function deploy({ payload, onLog, onStatus, checkCancelled }) {
++  onLog = safeOnLog(onLog);
++  const deploymentId = String(payload.deploymentId);
++  const contextRoot = path.join(config.buildRoot, deploymentId);
++  const repoDir = path.join(contextRoot, 'repo');
++  const appConfig = payload.config || {};
++  const workspaceRoot = appConfig.workspaceRoot || '';
+ 
+-  if (!result.ok) {
+-    const logs = await safeDockerLogs(containerName, 100);
+-    throw Object.assign(new Error(`Health check failed: ${result.error || 'no response'}\n${logs.slice(-10).join('\n')}`), { phase: 'healthcheck' });
++  const frontend = appConfig.frontend && appConfig.frontend.enabled !== false ? appConfig.frontend : null;
++  const backend = appConfig.backend && appConfig.backend.enabled !== false ? appConfig.backend : null;
++  if (!frontend && !backend) {
++    throw Object.assign(new Error('Project has no frontend or backend component configured.'), { phase: 'config' });
+   }
++  const isFullStack = Boolean(frontend && backend);
++  const bePort = backend ? (backend.port || 3000) : null;
++  const beContainerName = backend ? sanitizeTag(`visabel-${deploymentId}-be`) : null;
++  // nginx proxies /api/* to this address inside the shared deployment network.
++  const apiUpstream = backend ? `http://${beContainerName}:${bePort}` : null;
++  const networkName = isFullStack ? sanitizeTag(`visabel-${deploymentId}-net`) : null;
+ 
+-  const publicUrl = config.publicHost && config.publicHost !== 'localhost'
+-    ? `http://${config.publicHost}:${hostPort}`
+-    : localUrl;
++  onLog('system', `Worker ${config.workerId} (docker executor v${config.version}) on ${os.hostname()} starting build.`);
++  onLog('system', `Components: ${[frontend && 'frontend', backend && 'backend'].filter(Boolean).join(' + ')}${workspaceRoot ? ` · workspace root: ${workspaceRoot}` : ''}`);
++
++  const { commit } = await cloneRepository({
++    repoUrl: payload.source.repoUrl,
++    branch: payload.source.branch,
++    token: payload.source.githubToken,
++    destDir: repoDir,
++    onLog,
++  });
++  if (await checkCancelled()) throw new CancelledError();
++
++  // Validate component roots before any build work begins.
++  if (frontend) assertComponentRoot(repoDir, frontend, 'frontend');
++  if (backend) assertComponentRoot(repoDir, backend, 'backend');
++
++  const components = {};
++  const startedContainers = [];
+ 
+-  onLog('system', `Deployment ready at ${publicUrl} (health check ${result.code}).`);
+-  return { url: publicUrl, containerRef: containerName, simulated: false, healthCheck: { status: result.status, code: result.code }, commit };
++  try {
++    if (frontend) {
++      const feContext = path.join(contextRoot, 'image-fe');
++      await fs.promises.mkdir(feContext, { recursive: true });
++      await fs.promises.cp(repoDir, feContext, { recursive: true });
++      await buildFrontend({
++        repoDir: feContext, contextDir: feContext, component: frontend,
++        workspaceRoot, envMap: buildEnv(payload.env, 'frontend'), apiUpstream, onLog,
++      });
++      components.frontend = { status: 'building' };
++      if (await checkCancelled()) throw new CancelledError();
++      const feImage = sanitizeTag(`visabel-${payload.projectName}-${deploymentId}-fe`);
++      await dockerBuild(feImage, feContext, componentLogger(onLog, 'frontend'));
++      components.frontend.image = feImage;
++    }
++
++    if (backend) {
++      const beContext = path.join(contextRoot, 'image-be');
++      await fs.promises.mkdir(beContext, { recursive: true });
++      await fs.promises.cp(repoDir, beContext, { recursive: true });
++      await buildBackendImage({
++        repoDir: beContext, contextDir: beContext, component: backend,
++        workspaceRoot, envMap: buildEnv(payload.env, 'backend'), onLog,
++      });
++      components.backend = { status: 'building' };
++      if (await checkCancelled()) throw new CancelledError();
++      const beImage = sanitizeTag(`visabel-${payload.projectName}-${deploymentId}-be`);
++      await dockerBuild(beImage, beContext, componentLogger(onLog, 'backend'));
++      components.backend.image = beImage;
++    }
++
++    onStatus('deploying');
++
++    // Full-stack: both containers share a per-deployment bridge network so the
++    // frontend nginx can reach the backend as http://<be-container>:<port>.
++    let networkName = null;
++    if (isFullStack) {
++      networkName = sanitizeTag(`visabel-${deploymentId}-net`);
++      if (!(await dockerNetworkCreate(networkName, onLog))) networkName = null;
++    }
++    const runNetwork = networkName;
++
++    // In full-stack mode the backend starts first so the frontend nginx
++    // upstream resolves as soon as the frontend container boots.
++    const runOrder = isFullStack ? ['backend', 'frontend'] : ['frontend', 'backend'];
++
++    for (const which of runOrder) {
++      if (which === 'frontend' && !frontend) continue;
++      if (which === 'backend' && !backend) continue;
++
++      if (which === 'frontend') {
++        const containerName = sanitizeTag(`visabel-${deploymentId}-fe`);
++        const hostPort = await getFreePort();
++        onLog('system', `[frontend] Starting container ${containerName} on port ${hostPort}${runNetwork ? ` on network ${runNetwork}` : ''}.`);
++        await dockerRun({
++          imageName: components.frontend.image, containerName,
++          envMap: buildEnv(payload.env, 'frontend'),
++          portMappings: [`127.0.0.1:${hostPort}:80`], readOnlyNginx: true,
++          network: runNetwork,
++        });
++        startedContainers.push(containerName);
++        components.frontend.containerRef = containerName;
++        components.frontend.port = hostPort;
++        components.frontend.status = 'deploying';
++
++        const localUrl = `http://127.0.0.1:${hostPort}`;
++        const result = await healthCheck(`${localUrl}/`, { attempts: 8, delayMs: 2000 });
++        const runtimeLogs = await safeDockerLogs(containerName, 60);
++        for (const line of runtimeLogs) onLog('stdout', `[frontend] [runtime] ${line}`);
++        if (!result.ok) {
++          const logs = await safeDockerLogs(containerName, 100);
++          components.frontend.status = 'failed';
++          components.frontend.error = `Health check failed: ${result.error || 'no response'}`;
++          throw Object.assign(
++            new Error(`Frontend health check failed: ${result.error || 'no response'}\n${logs.slice(-10).join('\n')}`),
++            { phase: 'healthcheck', component: 'frontend' }
++          );
++        }
++        components.frontend.status = 'ready';
++        components.frontend.healthCheck = { status: result.status, code: result.code };
++        const exposed = await exposeComponent(localUrl, hostPort, onLog);
++        components.frontend.url = exposed.url;
++        components.frontend.localUrl = exposed.localUrl;
++        components.frontend.tunnelPid = exposed.tunnelPid;
++        onLog('system', `[frontend] Ready at ${exposed.url} (health check ${result.code}${exposed.tunnelPid ? ', via Cloudflare tunnel' : ''}).`);
++      }
++
++      if (which === 'backend') {
++        const containerName = beContainerName || sanitizeTag(`visabel-${deploymentId}-be`);
++        // The host-side port is ephemeral so concurrent deployments never
++        // collide; the container itself always listens on the configured
++        // backend port that nginx/health checks target inside the network.
++        const hostPort = await getFreePort();
++        onLog('system', `[backend] Starting container ${containerName} (app port ${bePort}) on host port ${hostPort}${runNetwork ? ` on network ${runNetwork}` : ''}.`);
++        await dockerRun({
++          imageName: components.backend.image, containerName,
++          envMap: withBackendRuntimeEnv(buildEnv(payload.env, 'backend'), bePort, onLog),
++          portMappings: [`127.0.0.1:${hostPort}:${bePort}`],
++          network: runNetwork, networkAlias: runNetwork ? 'backend' : undefined,
++        });
++        startedContainers.push(containerName);
++        components.backend.containerRef = containerName;
++        components.backend.port = bePort;
++        components.backend.hostPort = hostPort;
++        components.backend.status = 'deploying';
++
++        const localUrl = `http://127.0.0.1:${hostPort}`;
++        const checkPath = backend.healthCheckPath || '/';
++        const result = await healthCheck(`${localUrl}${checkPath}`, { attempts: 8, delayMs: 2000 });
++        const runtimeLogs = await safeDockerLogs(containerName, 60);
++        for (const line of runtimeLogs) onLog('stdout', `[backend] [runtime] ${line}`);
++        if (!result.ok) {
++          const logs = await safeDockerLogs(containerName, 100);
++          components.backend.status = 'failed';
++          components.backend.error = `Health check failed: ${result.error || 'no response'}`;
++          throw Object.assign(
++            new Error(`Backend health check failed at ${checkPath}: ${result.error || 'no response'}\n${logs.slice(-10).join('\n')}`),
++            { phase: 'healthcheck', component: 'backend' }
++          );
++        }
++        components.backend.status = 'ready';
++        components.backend.healthCheck = { status: result.status, code: result.code };
++
++        if (isFullStack) {
++          // One public URL: the frontend origin also serves the API under /api.
++          // The frontend container starts after the backend in full-stack mode,
++          // so the shared URL is attached once both are up (see below).
++          components.backend.localUrl = localUrl;
++          onLog('system', `[backend] Ready internally on ${localUrl}; API will be reachable at the frontend origin under /api${checkPath === '/' ? '' : checkPath}.`);
++        } else {
++          const exposed = await exposeComponent(localUrl, hostPort, onLog);
++          components.backend.url = exposed.url;
++          components.backend.localUrl = exposed.localUrl;
++          components.backend.tunnelPid = exposed.tunnelPid;
++          onLog('system', `[backend] Ready at ${exposed.url}${checkPath} (health check ${result.code}${exposed.tunnelPid ? ', via Cloudflare tunnel' : ''}).`);
++        }
++      }
++    }
++
++    // Full-stack: the backend shares the frontend's public URL — nginx proxies
++    // /api/* to it. Attach it now that the frontend URL is known.
++    if (isFullStack && components.backend && components.frontend && components.frontend.url) {
++      components.backend.url = components.frontend.url;
++    }
++
++    // Verify the frontend -> backend proxy path end-to-end when full-stack.
++    if (isFullStack && components.frontend && components.frontend.localUrl && backend) {
++      const apiPath = backend.healthCheckPath || '/';
++      const proxied = await healthCheck(`${components.frontend.localUrl}/api${apiPath === '/' ? '/' : apiPath}`, { attempts: 4, delayMs: 1500 }).catch(() => ({ ok: false }));
++      if (proxied.ok) {
++        onLog('system', `[frontend] API proxy verified: /api${apiPath === '/' ? '/' : apiPath} -> backend (HTTP ${proxied.code}).`);
++      } else {
++        onLog('system', `[frontend] WARNING: /api proxy check did not return success (HTTP ${proxied.code || 'no response'}). The frontend is up but backend API routing may be broken — check backend logs.`);
++      }
++    }
++  } catch (err) {
++    // Tear down anything that did start so a half-deployed stack is not left running.
++    for (const name of startedContainers) {
++      onLog('system', `Cleaning up container ${name} after failure.`);
++      await removeContainer(name);
++      for (const key of Object.keys(components)) {
++        if (components[key] && components[key].containerRef === name) components[key].containerRef = null;
++      }
++    }
++    for (const key of Object.keys(components)) {
++      const pid = components[key] && components[key].tunnelPid;
++      if (pid) { tunnel.stopTunnel(pid); components[key].tunnelPid = null; }
++    }
++    if (networkName) await dockerNetworkRm(networkName);
++    const filtered = {};
++    for (const [k, v] of Object.entries(components)) if (v) filtered[k] = v;
++    err.components = filtered;
++    err.startedContainers = startedContainers;
++    throw err;
++  }
++
++  const feUrl = components.frontend ? components.frontend.url : null;
++  const beUrl = components.backend ? components.backend.url : null;
++  const url = feUrl || beUrl;
++
++  const primaryHealth = components.frontend ? components.frontend.healthCheck : components.backend.healthCheck;
++  onLog('system', `Deployment ready. ${[frontend && `frontend: ${feUrl}`, backend && `backend: ${beUrl}`].filter(Boolean).join(' · ')}`);
++
++  const primaryRef = (components.frontend && components.frontend.containerRef)
++    || (components.backend && components.backend.containerRef)
++    || null;
++
++  return {
++    url,
++    containerRef: primaryRef,
++    simulated: false,
++    healthCheck: primaryHealth || null,
++    commit,
++    components: {
++      ...(components.frontend ? {
++        frontend: {
++          status: components.frontend.status,
++          url: feUrl,
++          localUrl: components.frontend.localUrl || null,
++          containerRef: components.frontend.containerRef,
++          port: components.frontend.port,
++          tunnelPid: components.frontend.tunnelPid || null,
++          healthCheck: components.frontend.healthCheck,
++        },
++      } : {}),
++      ...(components.backend ? {
++        backend: {
++          status: components.backend.status,
++          url: beUrl,
++          localUrl: components.backend.localUrl || null,
++          containerRef: components.backend.containerRef,
++          port: components.backend.port,
++          tunnelPid: components.backend.tunnelPid || null,
++          healthCheck: components.backend.healthCheck,
++        },
++      } : {}),
++    },
++  };
++}
++
++function collectContainerRefs(payload) {
++  const refs = [];
++  const components = payload.target && payload.target.components;
++  if (components && typeof components === 'object') {
++    for (const key of ['frontend', 'backend']) {
++      if (components[key] && components[key].containerRef) refs.push(components[key].containerRef);
++    }
++  }
++  const single = payload.target && payload.target.containerRef;
++  if (single && !refs.includes(single)) refs.push(single);
++  return refs;
++}
++
++function collectTunnelPids(payload) {
++  const pids = [];
++  const components = payload.target && payload.target.components;
++  if (components && typeof components === 'object') {
++    for (const key of ['frontend', 'backend']) {
++      const pid = components[key] && components[key].tunnelPid;
++      if (pid) pids.push(pid);
++    }
++  }
++  return pids;
+ }
+ 
+ async function stop({ payload, onLog }) {
+-  const containerName = payload.target && payload.target.containerRef;
+-  if (!containerName) throw new Error('Target deployment has no container reference.');
+-  onLog('system', `Stopping container ${containerName}.`);
+-  await removeContainer(containerName);
+-  onLog('system', `Container ${containerName} stopped.`);
+-  return { containerRef: containerName };
++  onLog = safeOnLog(onLog);
++  const refs = collectContainerRefs(payload);
++  if (!refs.length) throw new Error('Target deployment has no container reference.');
++  for (const ref of refs) {
++    onLog('system', `Stopping container ${ref}.`);
++    await removeContainer(ref);
++    onLog('system', `Container ${ref} stopped.`);
++  }
++  for (const pid of collectTunnelPids(payload)) {
++    onLog('system', `Stopping tunnel process ${pid}.`);
++    tunnel.stopTunnel(pid);
++  }
++  // Remove the per-deployment bridge network if this was a full-stack deploy.
++  const netName = sanitizeTag(`visabel-${payload.deploymentId}-net`);
++  await dockerNetworkRm(netName);
++  return { containerRef: refs[0] };
+ }
+ 
+ async function restart({ payload, onLog }) {
+-  const containerName = payload.target && payload.target.containerRef;
+-  if (!containerName) throw new Error('Target deployment has no container reference.');
+-  onLog('system', `Restarting container ${containerName}.`);
+-  await runProcess('docker', ['start', containerName], { timeoutMs: 60000, onStdout: (line) => onLog('stdout', line) });
+-  const inspect = await runProcess('docker', ['port', containerName], { timeoutMs: 15000 }).catch(() => null);
+-  let port = null;
+-  if (inspect) {
+-    const match = /:(\d+)/.exec(inspect.stdout);
+-    if (match) port = Number(match[1]);
+-  }
+-  if (port) {
+-    const result = await healthCheck(`http://127.0.0.1:${port}/`, { attempts: 6, delayMs: 2000 });
+-    if (!result.ok) throw Object.assign(new Error(`Health check failed after restart: ${result.error}`), { phase: 'healthcheck' });
+-    const publicUrl = config.publicHost && config.publicHost !== 'localhost' ? `http://${config.publicHost}:${port}` : `http://127.0.0.1:${port}`;
+-    return { url: publicUrl, containerRef: containerName, healthCheck: { status: result.status, code: result.code } };
++  onLog = safeOnLog(onLog);
++  const refs = collectContainerRefs(payload);
++  if (!refs.length) throw new Error('Target deployment has no container reference.');
++  const backendConfig = payload.target && payload.target.config && payload.target.config.backend;
++  const beHealthCheckPath = backendConfig && backendConfig.healthCheckPath ? backendConfig.healthCheckPath : '/';
++  let last = null;
++  for (const ref of refs) {
++    onLog('system', `Restarting container ${ref}.`);
++    await runProcess('docker', ['start', ref], { timeoutMs: 60000, onStdout: (line) => onLog('stdout', line) });
++    const inspect = await runProcess('docker', ['port', ref], { timeoutMs: 15000 }).catch(() => null);
++    let port = null;
++    if (inspect) {
++      const match = /:(\d+)/.exec(inspect.stdout);
++      if (match) port = Number(match[1]);
++    }
++    if (port) {
++      const isBackend = ref.endsWith('-be');
++      const checkPath = isBackend ? beHealthCheckPath : '/';
++      const result = await healthCheck(`http://127.0.0.1:${port}${checkPath}`, { attempts: 6, delayMs: 2000 });
++      if (!result.ok) throw Object.assign(new Error(`Health check failed after restart: ${result.error}`), { phase: 'healthcheck' });
++      const publicUrl = config.publicHost && config.publicHost !== 'localhost' ? `http://${config.publicHost}:${port}` : `http://127.0.0.1:${port}`;
++      last = { url: publicUrl, containerRef: ref, healthCheck: { status: result.status, code: result.code } };
++    } else {
++      last = { containerRef: ref, healthCheck: { status: 'healthy', code: null } };
++    }
+   }
+-  return { containerRef: containerName, healthCheck: { status: 'healthy', code: null } };
++  return last || {};
+ }
+ 
+ async function cleanup(deploymentId) {
+   await fs.promises.rm(path.join(config.buildRoot, String(deploymentId)), { recursive: true, force: true }).catch(() => {});
+ }
+ 
+-module.exports = { name: 'docker', deploy, stop, restart, cleanup, CancelledError };
++module.exports = { name: 'docker', deploy, stop, restart, cleanup, dockerBuild, componentLogger, streamLogger, CancelledError, withFrontendApiEnv, withBackendRuntimeEnv, FRONTEND_API_ENV_VARS };
+diff --git a/worker/src/apiClient.js b/worker/src/apiClient.js
+index 6e62de7..7abd121 100644
+--- a/worker/src/apiClient.js
++++ b/worker/src/apiClient.js
+@@ -10,16 +10,28 @@ class ApiClient {
+     const controller = new AbortController();
+     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
+     try {
+-      const response = await fetch(`${this.serverUrl}${path}`, {
+-        method,
+-        headers: {
+-          'Content-Type': 'application/json',
+-          Authorization: `Bearer ${this.workerSecret}`,
+-          'X-Visabel-Worker-Id': this.workerId,
+-        },
+-        body: body === undefined ? undefined : JSON.stringify(body),
+-        signal: controller.signal,
+-      });
++      let response;
++      try {
++        response = await fetch(`${this.serverUrl}${path}`, {
++          method,
++          headers: {
++            'Content-Type': 'application/json',
++            Authorization: `Bearer ${this.workerSecret}`,
++            'X-Visabel-Worker-Id': this.workerId,
++          },
++          body: body === undefined ? undefined : JSON.stringify(body),
++          signal: controller.signal,
++        });
++      } catch (fetchErr) {
++        // Undici reports every transport failure as "fetch failed"; the real
++        // reason (ECONNREFUSED, ENOTFOUND, certificate, timeout) lives on .cause.
++        const cause = fetchErr.cause;
++        const detail = cause ? (cause.code || cause.message || String(cause)) : fetchErr.message;
++        const err = new Error(`Cannot reach VISABEL API at ${this.serverUrl}: ${detail}`);
++        err.cause = cause;
++        err.isNetworkError = true;
++        throw err;
++      }
+       const text = await response.text();
+       let data = null;
+       try { data = text ? JSON.parse(text) : null; } catch { data = { raw: text }; }
+@@ -41,6 +53,7 @@ class ApiClient {
+   reportStatus(jobId, update) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/status`, update); }
+   appendLogs(jobId, lines) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/logs`, { lines }); }
+   completeJob(jobId, status, error) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/complete`, { status, error }); }
++  renewLease(jobId) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/lease`); }
+   jobState(jobId) { return this.request('GET', `/api/worker/v1/jobs/${jobId}/state`); }
+ }
+ 
+diff --git a/worker/src/config.js b/worker/src/config.js
+index 3679655..3499bf5 100644
+--- a/worker/src/config.js
++++ b/worker/src/config.js
+@@ -37,6 +37,7 @@ module.exports = {
+   pollIntervalMs: Number(process.env.WORKER_POLL_INTERVAL_MS || 2500),
+   heartbeatIntervalMs: Number(process.env.WORKER_HEARTBEAT_INTERVAL_MS || 15000),
+   buildRoot: process.env.WORKER_BUILD_ROOT || path.join(os.tmpdir(), 'visabel-builds'),
+-  publicHost: process.env.WORKER_PUBLIC_HOST || 'localhost',
++  publicHost: process.env.WORKER_PUBLIC_HOST || '',
++  tunnel: (process.env.WORKER_TUNNEL || 'none').toLowerCase(),
+   version: require('../package.json').version,
+ };
+diff --git a/worker/src/index.js b/worker/src/index.js
+index 27cc0b6..fa1ead7 100644
+--- a/worker/src/index.js
++++ b/worker/src/index.js
+@@ -20,6 +20,9 @@ async function main() {
+ 
+   console.log(`[worker] VISABEL worker ${config.workerId} (v${config.version}) starting on ${os.hostname()}`);
+   console.log(`[worker] API server: ${config.serverUrl}`);
++  if (/^https?:\/\/(localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\])/.test(config.serverUrl)) {
++    console.warn('[worker] WARNING: WORKER_SERVER_URL points at localhost. If the API server runs on a different machine, set WORKER_SERVER_URL to an address reachable from this host (LAN IP, VPN or public URL).');
++  }
+   console.log(`[worker] Executor: ${executor.name}${executor.name === 'simulator' ? ' — deployments are SIMULATED and labelled as such' : ''}`);
+ 
+   // Verify connectivity and credentials before entering the loop.
+diff --git a/worker/src/jobs/index.js b/worker/src/jobs/index.js
+index 1a86b7d..ba4a6db 100644
+--- a/worker/src/jobs/index.js
++++ b/worker/src/jobs/index.js
+@@ -17,6 +17,17 @@ async function handleDeployJob({ client, executor, job, payload }) {
+   const jobId = payload.jobId;
+   const pump = createLogPump(client, jobId);
+   const onLog = (stream, line) => pump.push(stream, line);
++  if (payload.source && payload.source.credentialWarning) {
++    onLog('system', `[auth] ${payload.source.credentialWarning}`);
++  }
++  const diag = payload.source && payload.source.authDiagnostic;
++  if (diag) {
++    onLog('system',
++      `[auth] GitHub credential found: ${diag.credentialFound ? 'yes' : 'no'} | ` +
++      `token validation: ${diag.tokenValidation} | ` +
++      `repository access: ${diag.repositoryAccess} | ` +
++      `clone auth method: ${diag.cloneAuthMethod}`);
++  }
+   const onStatus = async (status) => {
+     await client.reportStatus(jobId, {
+       status,
+@@ -27,6 +38,14 @@ async function handleDeployJob({ client, executor, job, payload }) {
+   };
+ 
+   try {
++    // Renew the job lease periodically so long-running builds (git clone,
++    // dependency install, Docker image build) don't expire mid-deployment.
++    const renewalMs = 30 * 1000;
++    const renewalTimer = setInterval(async () => {
++      try { await client.renewLease(jobId).catch(() => {}); } catch { /* noop */ }
++    }, renewalMs);
++    renewalTimer.unref?.();
++
+     await client.reportStatus(jobId, {
+       status: 'building',
+       simulated: executor.name === 'simulator',
+@@ -41,11 +60,13 @@ async function handleDeployJob({ client, executor, job, payload }) {
+       checkCancelled: () => isCancelled(client, jobId),
+     });
+ 
++    clearInterval(renewalTimer);
+     await pump.close();
+     await client.reportStatus(jobId, {
+       status: 'ready',
+       url: result.url,
+       containerRef: result.containerRef,
++      components: result.components || null,
+       simulated: Boolean(result.simulated),
+       executor: executor.name,
+       workerId: client.workerId,
+@@ -62,14 +83,15 @@ async function handleDeployJob({ client, executor, job, payload }) {
+       return { ok: false, cancelled: true };
+     }
+     const message = String(err.message || err).slice(0, 2000);
+-    onLog('stderr', `ERROR: ${message}`);
++    onLog('stderr', `ERROR${err.component ? ` [${err.component}]` : ''}: ${message}`);
+     await pump.close().catch(() => {});
+     await client.reportStatus(jobId, {
+       status: 'failed',
+       simulated: executor.name === 'simulator',
+       executor: executor.name,
+       workerId: client.workerId,
+-      error: { phase: err.phase || 'build', message },
++      error: { phase: err.phase || 'build', message, component: err.component || null, kind: err.cloneKind || null },
++      components: err.components || null,
+     }).catch(() => {});
+     await client.completeJob(jobId, 'failed', message).catch(() => {});
+     return { ok: false, error: message };
+diff --git a/worker/src/runner.js b/worker/src/runner.js
+index 2479c1a..1e3ba9c 100644
+--- a/worker/src/runner.js
++++ b/worker/src/runner.js
+@@ -30,18 +30,30 @@ class Runner {
+     this.busy = true;
+     try {
+       const claim = await this.client.claimJob();
++      this.consecutiveErrors = 0;
+       if (claim && claim.job && claim.payload) {
+         this.logger.info(`[worker] claimed ${claim.payload.type} job ${claim.payload.jobId}`);
+         await processJob({ client: this.client, executor: this.executor, job: claim.job, payload: claim.payload });
+         this.logger.info(`[worker] finished job ${claim.payload.jobId}`);
+       }
+     } catch (err) {
+-      this.logger.warn(`[worker] tick failed: ${err.message}`);
++      // Network changes, API restarts and captive portals all surface here.
++      // Back off exponentially (capped) instead of hammering a dead endpoint;
++      // the loop below keeps retrying forever so the worker self-heals.
++      this.consecutiveErrors = (this.consecutiveErrors || 0) + 1;
++      this.logger.warn(`[worker] tick failed (attempt backoff ${this.consecutiveErrors}): ${err.message}`);
+     } finally {
+       this.busy = false;
+     }
+   }
+ 
++  nextDelayMs() {
++    const errors = this.consecutiveErrors || 0;
++    if (errors === 0) return this.pollIntervalMs;
++    const backoff = Math.min(this.pollIntervalMs * Math.pow(2, Math.min(errors, 5)), 60000);
++    return backoff + Math.floor(Math.random() * 500);
++  }
++
+   start() {
+     if (this.running) return;
+     this.running = true;
+@@ -51,7 +63,7 @@ class Runner {
+     const loop = async () => {
+       if (!this.running) return;
+       await this.tick();
+-      if (this.running) setTimeout(loop, this.pollIntervalMs);
++      if (this.running) setTimeout(loop, this.nextDelayMs());
+     };
+     loop();
+   }
+diff --git a/worker/src/services/gitSource.js b/worker/src/services/gitSource.js
+index 9ac592e..e0b9f92 100644
+--- a/worker/src/services/gitSource.js
++++ b/worker/src/services/gitSource.js
+@@ -1,4 +1,5 @@
+ const fs = require('fs');
++const os = require('os');
+ const path = require('path');
+ const { runProcess } = require('./process');
+ 
+@@ -8,30 +9,176 @@ function assertSafeRepoUrl(repoUrl) {
+   }
+ }
+ 
+-async function cloneRepository({ repoUrl, branch, token, destDir, onLog }) {
++/**
++ * GitHub accepts two Authorization schemes for git-over-HTTPS:
++ *  - Bearer <token>      — OAuth tokens and fine-grained PATs
++ *  - Basic x-access-token:<token> — classic PATs (the documented method)
++ * Not every credential type is accepted by both, so the clone tries Bearer
++ * first and retries once with Basic when GitHub rejects the credentials.
++ * The token travels via GIT_CONFIG_* env vars — never argv, URL, or git config
++ * files that persist after the clone.
++ */
++const AUTH_SCHEMES = ['bearer', 'basic'];
++
++// GIT_CONFIG_GLOBAL must point at a real file — os.devNull ('nul' on Windows)
++// is rejected by git ("unable to access '\\.\nul'"). An empty file hermetically
++// disables the user's global git config without side effects.
++let emptyGitConfigPath = null;
++function emptyGitConfig() {
++  if (!emptyGitConfigPath) {
++    emptyGitConfigPath = path.join(os.tmpdir(), `visabel-empty-gitconfig-${process.pid}`);
++    try { fs.writeFileSync(emptyGitConfigPath, ''); } catch { /* best-effort */ }
++  }
++  return emptyGitConfigPath;
++}
++
++function authHeaderValue(token, scheme) {
++  if (scheme === 'basic') {
++    return `AUTHORIZATION: Basic ${Buffer.from(`x-access-token:${token}`).toString('base64')}`;
++  }
++  return `AUTHORIZATION: Bearer ${token}`;
++}
++
++function githubAuthEnv(token, scheme = 'bearer') {
++  // Non-interactive guards are ALWAYS applied — with or without a token — so a
++  // missing/expired credential can never drop git into a username prompt that
++  // hangs the job until the process timeout. GIT_CONFIG_NOSYSTEM + a null
++  // GIT_CONFIG_GLOBAL isolate the clone from stale credentials in the host's
++  // system/global git config; credential.helper='' clears helper chains.
++  const env = {
++    GIT_TERMINAL_PROMPT: '0',
++    GIT_ASKPASS: 'echo',
++    SSH_ASKPASS: 'echo',
++    GCM_INTERACTIVE: 'Never',
++    GIT_CONFIG_NOSYSTEM: '1',
++    GIT_CONFIG_GLOBAL: emptyGitConfig(),
++    GIT_CONFIG_COUNT: token ? '2' : '1',
++    GIT_CONFIG_KEY_0: 'credential.helper',
++    GIT_CONFIG_VALUE_0: '',
++  };
++  if (token) {
++    env.GIT_CONFIG_KEY_1 = 'http.https://github.com/.extraheader';
++    env.GIT_CONFIG_VALUE_1 = authHeaderValue(token, scheme);
++  }
++  return env;
++}
++
++const CLONE_ERROR_KINDS = {
++  AUTH: 'auth',
++  NOT_FOUND: 'not_found',
++  PERMISSION: 'permission',
++  NETWORK: 'network',
++  TIMEOUT: 'timeout',
++};
++
++function classifyCloneError(text) {
++  const value = String(text || '');
++  if (/invalid credentials|authentication failed|invalid username or password|could not read (?:username|password)|terminal prompts disabled|403.*forbidden|empty ident/i.test(value)) {
++    return CLONE_ERROR_KINDS.AUTH;
++  }
++  if (/repository not found|remote:.*not found|does not exist/i.test(value)) {
++    return CLONE_ERROR_KINDS.NOT_FOUND;
++  }
++  if (/permission to .* denied|permission denied/i.test(value)) {
++    return CLONE_ERROR_KINDS.PERMISSION;
++  }
++  if (/timed?\s*out|timeout/i.test(value)) {
++    return CLONE_ERROR_KINDS.TIMEOUT;
++  }
++  if (/could not resolve host|network is unreachable|connection (?:refused|reset)|unable to access|failed to connect|temporary failure in name resolution/i.test(value)) {
++    return CLONE_ERROR_KINDS.NETWORK;
++  }
++  return 'unknown';
++}
++
++/**
++ * Probe whether the repository is anonymously readable via `git ls-remote`.
++ * Returns 'public' only when unauthenticated access definitively works — in
++ * that case the stored token is bypassed entirely so a stale/invalid credential
++ * can never break a public clone. Private repos (auth required), missing repos
++ * and inconclusive network failures all return non-'public' and keep the
++ * token path.
++ */
++async function probeAnonymousAccess(repoUrl, { timeoutMs = 60 * 1000 } = {}) {
++  try {
++    await runProcess('git', ['ls-remote', repoUrl, 'HEAD'], {
++      env: githubAuthEnv(null),
++      timeoutMs,
++    });
++    return 'public';
++  } catch (err) {
++    const kind = classifyCloneError(err.message);
++    if (kind === CLONE_ERROR_KINDS.AUTH || kind === CLONE_ERROR_KINDS.PERMISSION || kind === CLONE_ERROR_KINDS.NOT_FOUND) {
++      return 'private_or_missing';
++    }
++    return 'inconclusive';
++  }
++}
++
++async function cloneRepository({ repoUrl, branch, token, destDir, onLog, _probe, _run }) {
+   assertSafeRepoUrl(repoUrl);
+   await fs.promises.mkdir(path.dirname(destDir), { recursive: true });
+   await fs.promises.rm(destDir, { recursive: true, force: true });
+ 
+-  const args = [];
+-  if (token) {
+-    args.push('-c', `http.extraheader=Authorization: Bearer ${token}`);
++  const probe = _probe || probeAnonymousAccess;
++  const run = _run || runProcess;
++
++  // Public repositories clone anonymously: a stored-but-bad token must never
++  // turn a working public clone into "remote: Invalid credentials".
++  let effectiveToken = token || null;
++  if (effectiveToken) {
++    const access = await probe(repoUrl);
++    if (access === 'public') {
++      onLog('system', '[auth] Repository is publicly accessible — cloning anonymously without the stored GitHub credential.');
++      effectiveToken = null;
++    }
+   }
+-  args.push('clone', '--depth', '1', '--branch', branch, '--single-branch', '--', repoUrl, destDir);
+ 
+-  await runProcess('git', args, {
+-    onStdout: (line) => onLog('stdout', line),
+-    onStderr: (line) => onStderrSafe(line, onLog),
+-    timeoutMs: 5 * 60 * 1000,
+-  });
++  const args = [
++    'clone', '--depth', '1', '--branch', branch, '--single-branch', '--', repoUrl, destDir,
++  ];
++
++  const schemes = effectiveToken ? AUTH_SCHEMES : [null];
++  let lastErr = null;
++  for (const scheme of schemes) {
++    try {
++      await run('git', args, {
++        env: githubAuthEnv(effectiveToken, scheme),
++        onStdout: (line) => onLog('stdout', line),
++        onStderr: (line) => onStderrSafe(line, onLog),
++        timeoutMs: 5 * 60 * 1000,
++      });
++      lastErr = null;
++      break;
++    } catch (err) {
++      lastErr = err;
++      const kind = classifyCloneError(err.message);
++      // Only an auth rejection justifies trying the other scheme; network,
++      // timeout and not-found failures would just fail twice as slowly.
++      if (!effectiveToken || kind !== CLONE_ERROR_KINDS.AUTH || scheme === 'basic') break;
++      onLog('system', 'GitHub rejected Bearer authentication; retrying with Basic (x-access-token) auth.');
++    }
++  }
++  if (lastErr) {
++    const kind = classifyCloneError(lastErr.message);
++    const authHint = kind === CLONE_ERROR_KINDS.AUTH
++      ? (effectiveToken
++        ? ' The connected GitHub credential was rejected — it may be expired, revoked, or lack access to this repository. Update it in Settings → GitHub.'
++        : ' No GitHub credential is connected. If this is a private repository, connect a token in Settings → GitHub.')
++      : '';
++    const wrapped = new Error(`Git clone failed (${kind}): ${lastErr.message}${authHint}`);
++    wrapped.phase = 'clone';
++    wrapped.cloneKind = kind;
++    throw wrapped;
++  }
+ 
+   let sha = null;
+   let message = null;
+   let author = null;
+   try {
+-    sha = (await runProcess('git', ['-C', destDir, 'rev-parse', 'HEAD'])).stdout.trim();
+-    message = (await runProcess('git', ['-C', destDir, 'log', '-1', '--pretty=%s'])).stdout.trim() || null;
+-    author = (await runProcess('git', ['-C', destDir, 'log', '-1', '--pretty=%an'])).stdout.trim() || null;
++    sha = (await run('git', ['-C', destDir, 'rev-parse', 'HEAD'])).stdout.trim();
++    message = (await run('git', ['-C', destDir, 'log', '-1', '--pretty=%s'])).stdout.trim() || null;
++    author = (await run('git', ['-C', destDir, 'log', '-1', '--pretty=%an'])).stdout.trim() || null;
+   } catch { /* commit metadata is best-effort */ }
+ 
+   return { dir: destDir, commit: { sha, message, author } };
+@@ -39,7 +186,12 @@ async function cloneRepository({ repoUrl, branch, token, destDir, onLog }) {
+ 
+ function onStderrSafe(line, onLog) {
+   // git prints progress on stderr; keep it but strip any token accidentally echoed.
+-  onLog('stderr', String(line).replace(/Authorization: Bearer\s+\S+/gi, 'Authorization: Bearer [REDACTED]'));
++  onLog('stderr', String(line)
++    .replace(/AUTHORIZATION:\s*\S+/gi, 'AUTHORIZATION: [REDACTED]')
++    .replace(/Authorization:\s*Bearer\s+\S+/gi, 'Authorization: Bearer [REDACTED]')
++    .replace(/Authorization:\s*Basic\s+\S+/gi, 'Authorization: Basic [REDACTED]')
++    .replace(/oauth2?:\/\/[^\s]+@/gi, 'oauth2://[REDACTED]@')
++    .replace(/x-access-token:[^\s@]+@/gi, 'x-access-token:[REDACTED]@'));
+ }
+ 
+ function detectPackageManager(rootDir) {
+@@ -57,4 +209,4 @@ function detectFrontendOutput(rootDir, configured) {
+   return configured || 'dist';
+ }
+ 
+-module.exports = { cloneRepository, detectPackageManager, detectFrontendOutput, assertSafeRepoUrl };
++module.exports = { cloneRepository, probeAnonymousAccess, detectPackageManager, detectFrontendOutput, assertSafeRepoUrl, githubAuthEnv, authHeaderValue, classifyCloneError, CLONE_ERROR_KINDS };
+diff --git a/worker/src/services/tunnel.js b/worker/src/services/tunnel.js
+new file mode 100644
+index 0000000..5a6da1f
+--- /dev/null
++++ b/worker/src/services/tunnel.js
+@@ -0,0 +1,98 @@
++const { spawn, execFile } = require('child_process');
++const config = require('../config');
++
++const TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
++
++function tunnelEnabled() {
++  return String(config.tunnel || 'none').toLowerCase() !== 'none' && config.tunnel !== false;
++}
++
++function cloudflaredBin() {
++  return process.env.CLOUDFLARED_PATH || 'cloudflared';
++}
++
++function parseTrycloudflareUrl(text) {
++  const match = TUNNEL_URL_PATTERN.exec(String(text || ''));
++  return match ? match[0] : null;
++}
++
++function cloudflaredAvailable() {
++  return new Promise((resolve) => {
++    execFile(cloudflaredBin(), ['--version'], { timeout: 10000 }, (err) => resolve(!err));
++  });
++}
++
++/**
++ * Start a Cloudflare quick tunnel forwarding to a local port.
++ * Returns { url, pid, stop(), logs } or null when unavailable/disabled.
++ * The URL is stable for the lifetime of the tunnel process.
++ */
++async function startTunnel(localPort, { onLog, timeoutMs = 30000 } = {}) {
++  if (!tunnelEnabled()) return null;
++  const available = await cloudflaredAvailable();
++  if (!available) {
++    if (onLog) onLog('system', 'Cloudflare tunnel requested but the cloudflared binary was not found. Falling back to the local URL. Install cloudflared or set WORKER_TUNNEL=none.');
++    return null;
++  }
++
++  const child = spawn(cloudflaredBin(), ['tunnel', '--url', `http://127.0.0.1:${localPort}`, '--no-autoupdate'], {
++    stdio: ['ignore', 'pipe', 'pipe'],
++    windowsHide: true,
++  });
++
++  let url = null;
++  let settled = false;
++  const logs = [];
++
++  const finish = (err) => {
++    if (settled) return;
++    settled = true;
++    clearTimeout(timer);
++    if (err) {
++      try { child.kill(); } catch { /* noop */ }
++      resolveRef.reject(err);
++    } else {
++      resolveRef.resolve({ url, pid: child.pid, stop: () => stopTunnel(child), logs });
++    }
++  };
++
++  const resolveRef = {};
++  const promise = new Promise((resolve, reject) => { resolveRef.resolve = resolve; resolveRef.reject = reject; });
++
++  const timer = setTimeout(() => finish(url ? null : new Error('Timed out waiting for the Cloudflare tunnel URL.')), timeoutMs);
++
++  const onData = (chunk) => {
++    const text = chunk.toString();
++    for (const line of text.split(/\r?\n/)) {
++      if (!line.trim()) continue;
++      logs.push(line.slice(0, 500));
++      if (logs.length > 200) logs.shift();
++      if (onLog) onLog('system', `[tunnel] ${line}`);
++      if (!url) {
++        url = parseTrycloudflareUrl(line);
++        if (url) finish(null);
++      }
++    }
++  };
++  child.stdout.on('data', onData);
++  child.stderr.on('data', onData);
++  child.on('error', (err) => finish(err));
++  child.on('exit', (code) => {
++    if (!settled) finish(new Error(`cloudflared exited with code ${code} before a tunnel URL was assigned.`));
++  });
++
++  return promise;
++}
++
++function stopTunnel(childOrPid) {
++  const pid = typeof childOrPid === 'number' ? childOrPid : childOrPid && childOrPid.pid;
++  if (!pid) return false;
++  try {
++    process.kill(pid);
++    return true;
++  } catch {
++    return false;
++  }
++}
++
++module.exports = { startTunnel, stopTunnel, parseTrycloudflareUrl, tunnelEnabled, cloudflaredAvailable };
+diff --git a/worker/test/dockerBuild.test.js b/worker/test/dockerBuild.test.js
+new file mode 100644
+index 0000000..3644ca1
+--- /dev/null
++++ b/worker/test/dockerBuild.test.js
+@@ -0,0 +1,52 @@
++const { test } = require('node:test');
++const assert = require('node:assert/strict');
++const { dockerBuild, componentLogger } = require('../src/adapters/docker');
++
++// Regression: dockerBuild used to call onLog('stdout', line) while callers
++// passed a componentLogger OBJECT ({system, stdout, stderr}) — the first Docker
++// output chunk crashed the worker with "TypeError: onLog is not a function".
++
++function fakeDockerRun(calls) {
++  return async (cmd, args, opts) => {
++    calls.push({ cmd, args });
++    opts.onStdout('Step 1/3 : FROM nginx');
++    opts.onStderr('warning: something');
++    return { stdout: '', stderr: '', code: 0 };
++  };
++}
++
++test('dockerBuild accepts a componentLogger object without crashing (exact regression)', async () => {
++  const lines = [];
++  const onLog = (stream, line) => lines.push({ stream, line });
++  const calls = [];
++  await dockerBuild('img:test', '/tmp/ctx', componentLogger(onLog, 'frontend'), fakeDockerRun(calls));
++  assert.deepEqual(
++    lines.filter((l) => l.line.includes('Step 1/3')),
++    [{ stream: 'stdout', line: '[frontend] Step 1/3 : FROM nginx' }],
++  );
++  assert.deepEqual(
++    lines.filter((l) => l.line.includes('warning')),
++    [{ stream: 'stderr', line: '[frontend] warning: something' }],
++  );
++});
++
++test('dockerBuild still accepts a raw (stream, line) function', async () => {
++  const lines = [];
++  const calls = [];
++  await dockerBuild('img:test', '/tmp/ctx', (stream, line) => lines.push({ stream, line }), fakeDockerRun(calls));
++  assert.ok(lines.some((l) => l.stream === 'stdout' && l.line === 'Step 1/3 : FROM nginx'));
++  assert.ok(lines.some((l) => l.stream === 'stderr' && l.line === 'warning: something'));
++});
++
++test('dockerBuild tolerates a missing logger entirely', async () => {
++  const calls = [];
++  await dockerBuild('img:test', '/tmp/ctx', undefined, fakeDockerRun(calls));
++  assert.equal(calls.length, 1);
++});
++
++test('a throwing log callback cannot break the docker build', async () => {
++  const calls = [];
++  const badLogger = componentLogger(() => { throw new Error('log sink exploded'); }, 'backend');
++  await dockerBuild('img:test', '/tmp/ctx', badLogger, fakeDockerRun(calls));
++  assert.equal(calls.length, 1);
++});
+diff --git a/worker/test/dockerEnv.test.js b/worker/test/dockerEnv.test.js
+new file mode 100644
+index 0000000..b9dc31b
+--- /dev/null
++++ b/worker/test/dockerEnv.test.js
+@@ -0,0 +1,30 @@
++const { test } = require('node:test');
++const assert = require('node:assert/strict');
++const { withFrontendApiEnv, withBackendRuntimeEnv, FRONTEND_API_ENV_VARS } = require('../src/adapters/docker');
++
++test('full-stack frontend build gets same-origin /api defaults', () => {
++  const env = withFrontendApiEnv({ MONGO_URL: 'x' });
++  for (const name of FRONTEND_API_ENV_VARS) assert.equal(env[name], '/api', name);
++  assert.equal(env.MONGO_URL, 'x');
++});
++
++test('user-configured API URL variables are preserved', () => {
++  const env = withFrontendApiEnv({ VITE_API_URL: 'https://api.example.com' });
++  assert.equal(env.VITE_API_URL, 'https://api.example.com');
++  assert.equal(env.REACT_APP_API_URL, '/api');
++});
++
++test('backend runtime env injects PORT and HOST defaults', () => {
++  const env = withBackendRuntimeEnv({ MONGO_URL: 'mongodb://x' }, 4000);
++  assert.equal(env.PORT, '4000');
++  assert.equal(env.HOST, '0.0.0.0');
++  assert.equal(env.MONGO_URL, 'mongodb://x');
++});
++
++test('backend runtime env preserves user PORT and HOST', () => {
++  const warnings = [];
++  const env = withBackendRuntimeEnv({ PORT: '8080', HOST: '127.0.0.1' }, 3000, (s, l) => warnings.push(l));
++  assert.equal(env.PORT, '8080');
++  assert.equal(env.HOST, '127.0.0.1');
++  assert.ok(warnings.some((l) => /PORT=8080 differs/.test(l)), 'conflicting PORT is logged');
++});
+diff --git a/worker/test/gitSource.test.js b/worker/test/gitSource.test.js
+new file mode 100644
+index 0000000..26e87d4
+--- /dev/null
++++ b/worker/test/gitSource.test.js
+@@ -0,0 +1,168 @@
++const { test } = require('node:test');
++const assert = require('node:assert/strict');
++const fs = require('fs');
++const os = require('os');
++const path = require('path');
++const { githubAuthEnv, authHeaderValue, classifyCloneError, cloneRepository, CLONE_ERROR_KINDS } = require('../src/services/gitSource');
++
++test('githubAuthEnv always disables interactive prompts, even without a token', () => {
++  for (const env of [githubAuthEnv(null), githubAuthEnv(''), githubAuthEnv('tok')]) {
++    assert.equal(env.GIT_TERMINAL_PROMPT, '0');
++    assert.equal(env.GIT_ASKPASS, 'echo');
++    assert.equal(env.GCM_INTERACTIVE, 'Never');
++    assert.equal(env.GIT_CONFIG_KEY_0, 'credential.helper');
++    assert.equal(env.GIT_CONFIG_VALUE_0, '');
++  }
++});
++
++test('githubAuthEnv only sends the Authorization header when a token exists', () => {
++  const anon = githubAuthEnv(null);
++  assert.equal(anon.GIT_CONFIG_COUNT, '1');
++  assert.equal(anon.GIT_CONFIG_VALUE_1, undefined);
++  const authed = githubAuthEnv('secret-token-123');
++  assert.equal(authed.GIT_CONFIG_COUNT, '2');
++  assert.equal(authed.GIT_CONFIG_KEY_1, 'http.https://github.com/.extraheader');
++  assert.match(authed.GIT_CONFIG_VALUE_1, /AUTHORIZATION: Bearer secret-token-123/);
++});
++
++test('githubAuthEnv supports the Basic x-access-token scheme for classic PATs', () => {
++  const env = githubAuthEnv('ghp_secretpat123', 'basic');
++  const expected = `AUTHORIZATION: Basic ${Buffer.from('x-access-token:ghp_secretpat123').toString('base64')}`;
++  assert.equal(env.GIT_CONFIG_VALUE_1, expected);
++  assert.ok(!env.GIT_CONFIG_VALUE_1.includes('ghp_secretpat123'), 'raw token must not appear in the header value');
++});
++
++test('authHeaderValue never embeds the raw token in Basic mode', () => {
++  const basic = authHeaderValue('tok_abc', 'basic');
++  assert.match(basic, /^AUTHORIZATION: Basic [A-Za-z0-9+/=]+$/);
++  assert.ok(!basic.includes('tok_abc'));
++  const bearer = authHeaderValue('tok_abc', 'bearer');
++  assert.equal(bearer, 'AUTHORIZATION: Bearer tok_abc');
++});
++
++test('classifyCloneError detects invalid credentials', () => {
++  assert.equal(classifyCloneError('remote: Invalid username or password.\nfatal: Authentication failed'), CLONE_ERROR_KINDS.AUTH);
++  assert.equal(classifyCloneError('fatal: could not read Username'), CLONE_ERROR_KINDS.AUTH);
++});
++
++test('classifyCloneError detects repository not found', () => {
++  assert.equal(classifyCloneError('remote: Repository not found.'), CLONE_ERROR_KINDS.NOT_FOUND);
++});
++
++test('classifyCloneError detects permission denied', () => {
++  assert.equal(classifyCloneError('remote: Permission to acme/api.git denied to octocat.'), CLONE_ERROR_KINDS.PERMISSION);
++});
++
++test('classifyCloneError detects network failures', () => {
++  assert.equal(classifyCloneError('fatal: unable to access: Could not resolve host: github.com'), CLONE_ERROR_KINDS.NETWORK);
++});
++
++test('classifyCloneError detects clone timeouts', () => {
++  assert.equal(classifyCloneError('Git clone failed (unknown): git timed out after 300s'), CLONE_ERROR_KINDS.TIMEOUT);
++  assert.equal(classifyCloneError('fatal: operation timed out'), CLONE_ERROR_KINDS.TIMEOUT);
++});
++
++test('classifyCloneError returns unknown for unrecognised output', () => {
++  assert.equal(classifyCloneError('something odd happened'), 'unknown');
++});
++
++function fakeRun(calls, { failCloneWith } = {}) {
++  return async (cmd, args, opts) => {
++    calls.push({ args, env: opts && opts.env });
++    if (args[0] === 'clone' && failCloneWith) {
++      const err = new Error(failCloneWith);
++      throw err;
++    }
++    if (args.includes('rev-parse')) return { stdout: 'abc123\n', stderr: '' };
++    if (args.includes('log')) return { stdout: 'msg\n', stderr: '' };
++    return { stdout: '', stderr: '' };
++  };
++}
++
++function tempDest() {
++  return path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'visabel-clone-')), 'repo');
++}
++
++test('regression: public repo with an invalid stored token clones anonymously', async () => {
++  const calls = [];
++  const logs = [];
++  const result = await cloneRepository({
++    repoUrl: 'https://github.com/vijayprasanthintro/Portfolio.git',
++    branch: 'main',
++    token: 'ghp_definitely_invalid_token',
++    destDir: tempDest(),
++    onLog: (s, l) => logs.push(l),
++    _probe: async () => 'public',
++    _run: fakeRun(calls),
++  });
++  const cloneCall = calls.find((c) => c.args[0] === 'clone');
++  assert.ok(cloneCall, 'clone must run');
++  assert.equal(cloneCall.env.GIT_CONFIG_COUNT, '1', 'no Authorization header may be sent for a public repo');
++  assert.equal(cloneCall.env.GIT_CONFIG_VALUE_1, undefined);
++  assert.ok(!Object.values(cloneCall.env).some((v) => String(v).includes('ghp_definitely_invalid')), 'token must not reach git env');
++  assert.ok(logs.some((l) => /publicly accessible/i.test(l)), 'worker log should record the anonymous decision');
++  assert.equal(result.commit.sha, 'abc123');
++});
++
++test('private repo keeps token auth with Bearer then Basic fallback', async () => {
++  const calls = [];
++  let cloneAttempts = 0;
++  const run = async (cmd, args, opts) => {
++    calls.push({ args, env: opts && opts.env });
++    if (args[0] === 'clone') {
++      cloneAttempts += 1;
++      if (cloneAttempts === 1) throw new Error('remote: Invalid credentials\nfatal: Authentication failed');
++      return { stdout: '', stderr: '' };
++    }
++    if (args.includes('rev-parse')) return { stdout: 'abc123\n', stderr: '' };
++    return { stdout: 'msg\n', stderr: '' };
++  };
++  await cloneRepository({
++    repoUrl: 'https://github.com/acme/private-repo.git',
++    branch: 'main',
++    token: 'ghp_valid_but_bearer_rejected',
++    destDir: tempDest(),
++    onLog: () => {},
++    _probe: async () => 'private_or_missing',
++    _run: run,
++  });
++  const cloneCalls = calls.filter((c) => c.args[0] === 'clone');
++  assert.equal(cloneCalls.length, 2, 'Bearer failure must retry with Basic');
++  assert.match(cloneCalls[0].env.GIT_CONFIG_VALUE_1, /Bearer ghp_valid_but_bearer_rejected/);
++  assert.match(cloneCalls[1].env.GIT_CONFIG_VALUE_1, /^AUTHORIZATION: Basic /);
++  assert.ok(!cloneCalls[1].env.GIT_CONFIG_VALUE_1.includes('ghp_valid_but_bearer_rejected'), 'Basic header must not contain the raw token');
++});
++
++test('inconclusive probe keeps the token (clone decides)', async () => {
++  const calls = [];
++  await cloneRepository({
++    repoUrl: 'https://github.com/acme/maybe-private.git',
++    branch: 'main',
++    token: 'ghp_token',
++    destDir: tempDest(),
++    onLog: () => {},
++    _probe: async () => 'inconclusive',
++    _run: fakeRun(calls),
++  });
++  const cloneCall = calls.find((c) => c.args[0] === 'clone');
++  assert.equal(cloneCall.env.GIT_CONFIG_COUNT, '2');
++  assert.match(cloneCall.env.GIT_CONFIG_VALUE_1, /Bearer ghp_token/);
++});
++
++test('public repo with no token clones anonymously without probing', async () => {
++  const calls = [];
++  let probeCalled = false;
++  await cloneRepository({
++    repoUrl: 'https://github.com/vijayprasanthintro/Portfolio.git',
++    branch: 'main',
++    token: null,
++    destDir: tempDest(),
++    onLog: () => {},
++    _probe: async () => { probeCalled = true; return 'public'; },
++    _run: fakeRun(calls),
++  });
++  assert.equal(probeCalled, false, 'no probe needed when there is no token');
++  const cloneCall = calls.find((c) => c.args[0] === 'clone');
++  assert.equal(cloneCall.env.GIT_CONFIG_COUNT, '1');
++  assert.equal(cloneCall.env.GIT_CONFIG_VALUE_1, undefined);
++});
+diff --git a/worker/test/protocol.test.js b/worker/test/protocol.test.js
+index 11c9ced..b44c13e 100644
+--- a/worker/test/protocol.test.js
++++ b/worker/test/protocol.test.js
+@@ -12,7 +12,7 @@ let pendingJob;
+ 
+ before(async () => {
+   process.env.SIMULATOR_STEP_MS = '5';
+-  received = { statuses: [], logs: [], completes: [], heartbeats: [] };
++  received = { statuses: [], logs: [], completes: [], heartbeats: [], leases: [] };
+ 
+   server = http.createServer((req, res) => {
+     let body = '';
+@@ -52,6 +52,10 @@ before(async () => {
+         received.completes.push(parsed);
+         return send(200, { ok: true });
+       }
++      if (req.method === 'POST' && url.pathname.endsWith('/lease')) {
++        received.leases.push({ path: url.pathname });
++        return send(200, { ok: true, leaseExpiresAt: Date.now() + 60000 });
++      }
+       return send(404, { error: { message: 'not found' } });
+     });
+   });
+@@ -69,6 +73,7 @@ function reset() {
+   received.logs = [];
+   received.completes = [];
+   received.heartbeats = [];
++  received.leases = [];
+ }
+ 
+ test('api client rejects invalid credentials', async () => {
+@@ -171,3 +176,44 @@ test('simulator never fabricates real network access', async () => {
+   assert.ok(result.url.includes('.visabel.test'), 'simulated URLs use the reserved .test TLD so they cannot resolve');
+   assert.ok(logs.every((l) => l.line.includes('[SIMULATED]')));
+ });
++
++test('runner backs off after consecutive tick failures and recovers', async () => {
++  const client = {
++    heartbeat: async () => ({}),
++    claimJob: async () => { throw new Error('network unreachable'); },
++  };
++  const runner = new Runner({ client, executor: simulator, pollIntervalMs: 100 });
++
++  assert.equal(runner.nextDelayMs(), 100);
++  runner.consecutiveErrors = 1;
++  const d1 = runner.nextDelayMs();
++  assert.ok(d1 >= 200 && d1 < 700, `expected backoff ~200ms, got ${d1}`);
++  runner.consecutiveErrors = 10;
++  const dMax = runner.nextDelayMs();
++  assert.ok(dMax <= 60500, `backoff must be capped, got ${dMax}`);
++  runner.consecutiveErrors = 0;
++  assert.equal(runner.nextDelayMs(), 100);
++});
++
++test('api client surfaces the underlying network cause', async () => {
++  const client = new ApiClient({ serverUrl: 'http://127.0.0.1:1', workerSecret: 'x', workerId: 'w', timeoutMs: 3000 });
++  await assert.rejects(
++    () => client.heartbeat({}),
++    (err) => {
++      assert.match(err.message, /Cannot reach VISABEL API/);
++      assert.match(err.message, /127\.0\.0\.1:1/);
++      assert.ok(err.isNetworkError);
++      return true;
++    }
++  );
++});
++
++test('api client can renew a job lease', async () => {
++  reset();
++  const client = new ApiClient({ serverUrl: baseUrl, workerSecret: 'test-worker-secret', workerId: 'worker-lease' });
++  const result = await client.renewLease('job-lease-1');
++  assert.equal(result.ok, true);
++  assert.ok(result.leaseExpiresAt);
++  assert.equal(received.leases.length, 1);
++  assert.ok(received.leases[0].path.endsWith('/lease'));
++});
+diff --git a/worker/test/tunnel.test.js b/worker/test/tunnel.test.js
+new file mode 100644
+index 0000000..eaf4d44
+--- /dev/null
++++ b/worker/test/tunnel.test.js
+@@ -0,0 +1,14 @@
++const { test } = require('node:test');
++const assert = require('node:assert/strict');
++const { parseTrycloudflareUrl } = require('../src/services/tunnel');
++
++test('parses the assigned trycloudflare URL from cloudflared output', () => {
++  const line = '2026-01-01T00:00:00Z INF |  https://random-words-123.trycloudflare.com                        |';
++  assert.equal(parseTrycloudflareUrl(line), 'https://random-words-123.trycloudflare.com');
++});
++
++test('returns null when no tunnel URL is present', () => {
++  assert.equal(parseTrycloudflareUrl('cloudflared failed to start'), null);
++  assert.equal(parseTrycloudflareUrl(''), null);
++  assert.equal(parseTrycloudflareUrl(null), null);
++});

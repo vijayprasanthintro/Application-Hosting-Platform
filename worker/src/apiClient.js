@@ -41,6 +41,7 @@ class ApiClient {
   reportStatus(jobId, update) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/status`, update); }
   appendLogs(jobId, lines) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/logs`, { lines }); }
   completeJob(jobId, status, error) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/complete`, { status, error }); }
+  renewLease(jobId) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/lease`); }
   jobState(jobId) { return this.request('GET', `/api/worker/v1/jobs/${jobId}/state`); }
 }
 

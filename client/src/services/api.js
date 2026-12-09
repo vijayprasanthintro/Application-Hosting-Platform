@@ -104,7 +104,34 @@ export const endpoints = {
 
   deployments: (query = '') => api.get(`/deployments${query}`),
   deployment: (id) => api.get(`/deployments/${id}`),
-  deploymentLogs: (id, since = 0) => api.get(`/deployments/${id}/logs?since=${since}`),
+  deploymentLogs: (id, opts = 0) => {
+    if (opts && typeof opts === 'object') {
+      const params = new URLSearchParams();
+      if (opts.since != null) params.set('since', String(opts.since));
+      if (opts.limit != null) params.set('limit', String(opts.limit));
+      // server supports forward reads by seq (`since`); "before" is not supported
+      if (opts.before != null && opts.since == null) params.set('since', '0');
+      const q = params.toString();
+      return api.get(`/deployments/${id}/logs${q ? `?${q}` : ''}`).then((data) => {
+        const raw = (data && (data.lines || data.logs)) || [];
+        const lines = raw.map((l) => ({
+          ...l,
+          source: l.source || l.stream || 'system',
+          message: l.message ?? l.line ?? '',
+          ts: l.ts || l.at || null,
+          seq: l.seq,
+        }));
+        const lastSeq = lines.length ? (lines[lines.length - 1].seq ?? opts.since ?? 0) : (opts.since ?? 0);
+        return { ...data, logs: lines, lines, nextOffset: lastSeq, hasMore: false };
+      });
+    }
+    const since = Number(opts) || 0;
+    return api.get(`/deployments/${id}/logs?since=${since}`).then((data) => {
+      const raw = (data && (data.lines || data.logs)) || [];
+      const lines = raw.map((l) => ({ ...l, source: l.source || l.stream || 'system', message: l.message ?? l.line ?? '', ts: l.ts || l.at || null }));
+      return { ...data, logs: lines, lines };
+    });
+  },
   createDeployment: (projectId) => api.post('/deployments', { projectId }),
   redeploy: (projectId) => api.post('/deployments/redeploy', { projectId }),
   cancelDeployment: (id) => api.post(`/deployments/${id}/cancel`),
@@ -113,7 +140,11 @@ export const endpoints = {
   workerStatus: () => api.get('/deployments/worker-status'),
 
   githubStatus: () => api.get('/github/status'),
-  githubRepos: (page = 1) => api.get(`/github/repos?page=${page}`),
+  githubRepos: (page = 1, perPage = 30) => api.get(`/github/repos?page=${page}&perPage=${perPage}`),
   githubDisconnect: () => api.delete('/github/disconnect'),
   githubValidate: (repoUrl) => api.post('/github/validate', { repoUrl }),
+  githubConnectToken: (token) => api.post('/github/token', { token }),
+  githubTestToken: (token) => api.post('/github/token/test', token ? { token } : {}),
+  githubAnalyzeRepo: (owner, repo, ref = '') => api.get(`/github/analyze?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&ref=${encodeURIComponent(ref)}`),
+  githubTree: (owner, repo, ref = '') => api.get(`/github/tree?owner=${encodeURIComponent(owner)}&repo=${encodeURIComponent(repo)}&ref=${encodeURIComponent(ref)}`),
 };

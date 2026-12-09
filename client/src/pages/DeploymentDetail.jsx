@@ -1,10 +1,11 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
+﻿import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { endpoints } from '../services/api';
 import { useAsync, usePolling } from '../hooks/useAsync';
 import { StatusBadge, StatusLabel } from '../components/StatusBadge';
 import { LogViewer } from '../components/LogViewer';
 import { DeploymentTimeline } from '../components/DeploymentTimeline';
+import { RootCausePanel } from '../components/RootCausePanel';
 import { ErrorBanner, LoadingBlock, Spinner, ConfirmDialog } from '../components/Ui';
 import { repoLabel, formatDateTime, durationBetween, shortSha } from '../utils/format';
 import { useToast } from '../context/ToastContext';
@@ -12,7 +13,7 @@ import { useToast } from '../context/ToastContext';
 const ACTIVE = new Set(['queued', 'building', 'deploying']);
 
 function Meta({ label, value, mono }) {
-  return (<><dt>{label}</dt><dd className={mono ? 'mono' : ''}>{value ?? '—'}</dd></>);
+  return (<><dt>{label}</dt><dd className={mono ? 'mono' : ''}>{value ?? 'ΓÇö'}</dd></>);
 }
 
 export function DeploymentDetail() {
@@ -68,7 +69,7 @@ export function DeploymentDetail() {
     }
   };
 
-  if (loading && !data) return <LoadingBlock label="Loading deployment…" />;
+  if (loading && !data) return <LoadingBlock label="Loading deploymentΓÇª" />;
   if (error && !data) return <ErrorBanner error={error} onRetry={reload} />;
   if (!deployment) return null;
 
@@ -113,7 +114,7 @@ export function DeploymentDetail() {
 
       {simulated ? (
         <div className="banner" role="status">
-          <span aria-hidden="true">⚠</span>
+          <span aria-hidden="true">ΓÜá</span>
           <div>
             <strong>Simulated deployment.</strong> This deployment was processed by the simulator worker. Its logs are
             illustrative and its URL does not resolve to a real server.
@@ -123,7 +124,7 @@ export function DeploymentDetail() {
 
       {deployment.status === 'queued' && workerStatus && workerStatus.mode === 'unavailable' ? (
         <div className="banner" role="status">
-          <span aria-hidden="true">⚙</span>
+          <span aria-hidden="true">ΓÜÖ</span>
           <div>
             <strong>Waiting for a worker.</strong> {deployment.executionNote || workerStatus.note}
           </div>
@@ -140,7 +141,11 @@ export function DeploymentDetail() {
       ) : null}
 
       {deployment.pendingAction ? (
-        <div className="alert alert-info"><div>{deployment.pendingAction}… this may take a moment.</div></div>
+        <div className="alert alert-info"><div>{deployment.pendingAction}ΓÇª this may take a moment.</div></div>
+      ) : null}
+
+      {deployment.status === 'failed' && deployment.rootCauseAnalysis ? (
+        <RootCausePanel analysis={deployment.rootCauseAnalysis} />
       ) : null}
 
       <div className="detail-grid">
@@ -149,13 +154,13 @@ export function DeploymentDetail() {
             <h3 style={{ margin: 0 }}>Build logs</h3>
             <div className="row" style={{ gap: 8 }}>
               {isActive ? <Spinner /> : null}
-              <span className="card-sub">{isActive ? 'Streaming…' : logsInfo.available ? 'Complete' : 'Not started'}</span>
+              <span className="card-sub">{isActive ? 'StreamingΓÇª' : logsInfo.available ? 'Complete' : 'Not started'}</span>
             </div>
           </div>
           <div style={{ padding: '14px 20px 20px' }}>
             <LogViewer
               lines={lines}
-              emptyMessage={isActive ? 'Waiting for the worker to start producing output…' : (logsInfo.note || 'No log output was produced for this deployment.')}
+              emptyMessage={isActive ? 'Waiting for the worker to start producing outputΓÇª' : (logsInfo.note || 'No log output was produced for this deployment.')}
             />
           </div>
         </div>
@@ -175,7 +180,7 @@ export function DeploymentDetail() {
               <Meta label="Branch" value={deployment.source?.branch} mono />
               <Meta label="Commit" value={shortSha(deployment.source?.commitSha)} mono />
               {deployment.source?.commitMessage ? <Meta label="Message" value={deployment.source.commitMessage} /> : null}
-              <Meta label="Executor" value={deployment.executor || (simulated ? 'simulator' : '—')} />
+              <Meta label="Executor" value={deployment.executor || (simulated ? 'simulator' : 'ΓÇö')} />
               <Meta label="Worker" value={deployment.workerId} mono />
               <Meta label="Triggered" value={formatDateTime(deployment.createdAt)} />
               {deployment.startedAt ? <Meta label="Started" value={formatDateTime(deployment.startedAt)} /> : null}

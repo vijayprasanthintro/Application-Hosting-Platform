@@ -35,6 +35,10 @@ export function Settings() {
   const [githubLoading, setGithubLoading] = useState(true);
   const [disconnecting, setDisconnecting] = useState(false);
   const [confirmDisconnect, setConfirmDisconnect] = useState(false);
+  const [pat, setPat] = useState('');
+  const [showPat, setShowPat] = useState(false);
+  const [savingPat, setSavingPat] = useState(false);
+  const [testingPat, setTestingPat] = useState(false);
 
   useEffect(() => { if (user?.name) setName(user.name); }, [user?.name]);
 
@@ -97,12 +101,43 @@ export function Settings() {
     try {
       const result = await endpoints.githubDisconnect();
       setGithub(result);
+      setPat('');
       success('GitHub disconnected.');
       setConfirmDisconnect(false);
     } catch (err) {
       toastError(err.message);
     } finally {
       setDisconnecting(false);
+    }
+  };
+
+  const savePat = async (event) => {
+    event.preventDefault();
+    if (!pat.trim()) { toastError('Paste a GitHub Personal Access Token first.'); return; }
+    setSavingPat(true);
+    try {
+      const result = await endpoints.githubConnectToken(pat.trim());
+      setGithub(result.github || (await endpoints.githubStatus()));
+      setPat('');
+      setShowPat(false);
+      success('GitHub token connected securely.');
+    } catch (err) {
+      toastError(err.message);
+    } finally {
+      setSavingPat(false);
+    }
+  };
+
+  const testPat = async () => {
+    setTestingPat(true);
+    try {
+      const result = await endpoints.githubTestToken(pat.trim() || undefined);
+      if (result.ok) success(`GitHub token is valid${result.login ? ` for @${result.login}` : ''}.`);
+      else toastError(result.message || 'GitHub token validation failed.');
+    } catch (err) {
+      toastError(err.message);
+    } finally {
+      setTestingPat(false);
     }
   };
 
@@ -155,38 +190,81 @@ export function Settings() {
         </form>
       </Section>
 
-      <Section title="GitHub" description="Connect GitHub to import repositories and deploy private projects.">
+      <Section title="GitHub" description="Connect GitHub to import repositories and deploy private/public projects.">
         {githubLoading ? (
-          <div className="loading-block"><Spinner /> Checking GitHub…</div>
-        ) : !github?.configured ? (
-          <Alert variant="warn" title="GitHub integration is not configured on this server.">
-            <p style={{ marginTop: 6 }}>
-              An administrator needs to create a GitHub OAuth App and set <code>GITHUB_CLIENT_ID</code> and
-              <code> GITHUB_CLIENT_SECRET</code>. You can still deploy public repositories by pasting their URL.
-            </p>
-            {github?.setupInstructions ? (
-              <ol style={{ marginTop: 8, paddingLeft: 18 }}>
-                {github.setupInstructions.map((line, i) => <li key={i}>{line}</li>)}
-              </ol>
-            ) : null}
-          </Alert>
-        ) : github.connected ? (
-          <div className="row-between">
-            <div className="row">
-              {github.avatarUrl ? <img src={github.avatarUrl} alt="" width="40" height="40" style={{ borderRadius: '50%' }} /> : <span className="avatar">GH</span>}
-              <div>
-                <div style={{ fontWeight: 600 }}>@{github.login}</div>
-                <div className="tiny muted">Connected {github.connectedAt ? formatDateTime(github.connectedAt) : ''}</div>
-              </div>
-            </div>
-            <button type="button" className="btn btn-danger-outline" onClick={() => setConfirmDisconnect(true)}>Disconnect</button>
-          </div>
+          <div className="loading-block"><Spinner /> Checking GitHub...</div>
         ) : (
-          <div className="row-between">
-            <p className="muted" style={{ margin: 0, maxWidth: 460 }}>
-              Connect your GitHub account to browse repositories and deploy private projects.
-            </p>
-            <a className="btn btn-primary" href="/api/github/connect">Connect GitHub</a>
+          <div className="stack" style={{ gap: 16 }}>
+            {github?.connected ? (
+              <div className="row-between">
+                <div className="row">
+                  {github.avatarUrl ? <img src={github.avatarUrl} alt="" width="40" height="40" style={{ borderRadius: '50%' }} /> : <span className="avatar">GH</span>}
+                  <div>
+                    <div style={{ fontWeight: 600 }}>@{github.login || 'github-user'}</div>
+                    <div className="tiny muted">
+                      Connected {github.connectedAt ? formatDateTime(github.connectedAt) : ''}
+                      {github.method ? ` · ${github.method.toUpperCase()}` : ''}
+                      {github.tokenSuffix ? ` · token ending ${github.tokenSuffix}` : ''}
+                    </div>
+                  </div>
+                </div>
+                <div className="row" style={{ gap: 8 }}>
+                  <button type="button" className="btn btn-secondary" onClick={testPat} disabled={testingPat}>
+                    {testingPat ? <Spinner /> : null} Test connection
+                  </button>
+                  <button type="button" className="btn btn-danger-outline" onClick={() => setConfirmDisconnect(true)}>Disconnect</button>
+                </div>
+              </div>
+            ) : (
+              <div className="row-between" style={{ alignItems: 'flex-start', gap: 12 }}>
+                <p className="muted" style={{ margin: 0, maxWidth: 520 }}>
+                  Connect GitHub to import repositories and clone private repositories during deployment. You can use OAuth (if configured) or a Personal Access Token.
+                </p>
+                {github?.configured ? (
+                  <a className="btn btn-primary" href="/api/github/connect">Continue with GitHub</a>
+                ) : null}
+              </div>
+            )}
+
+            {!github?.configured && !github?.connected ? (
+              <Alert variant="warn" title="GitHub OAuth app is not configured on this server.">
+                <p style={{ marginTop: 6 }}>
+                  You can still connect using a Personal Access Token below. To enable OAuth, set <code>GITHUB_CLIENT_ID</code> and <code>GITHUB_CLIENT_SECRET</code>.
+                </p>
+              </Alert>
+            ) : null}
+
+            <form onSubmit={savePat} style={{ maxWidth: 560 }}>
+              <div className="field">
+                <label htmlFor="gh-pat">{github?.connected ? 'Replace Personal Access Token' : 'Personal Access Token (PAT)'}</label>
+                <div className="row" style={{ gap: 8 }}>
+                  <input
+                    id="gh-pat"
+                    type={showPat ? 'text' : 'password'}
+                    className="input"
+                    value={pat}
+                    onChange={(e) => setPat(e.target.value)}
+                    placeholder={github?.connected ? 'Paste a new token to replace the saved one' : 'ghp_...'}
+                    autoComplete="off"
+                    spellCheck="false"
+                  />
+                  <button type="button" className="btn btn-secondary" onClick={() => setShowPat((v) => !v)}>
+                    {showPat ? 'Hide' : 'Show'}
+                  </button>
+                </div>
+                <span className="hint">
+                  Token is validated with GitHub, encrypted with AES-256-GCM on the server, and never shown again. Required scope: repository access for the repos you deploy.
+                </span>
+              </div>
+              <div className="row" style={{ gap: 8 }}>
+                <button type="submit" className="btn btn-primary" disabled={savingPat || !pat.trim()}>
+                  {savingPat ? <Spinner /> : null} {github?.connected ? 'Update token' : 'Connect token'}
+                </button>
+                <button type="button" className="btn btn-secondary" onClick={testPat} disabled={testingPat || (!pat.trim() && !github?.connected)}>
+                  {testingPat ? <Spinner /> : null} Test token
+                </button>
+              </div>
+            </form>
           </div>
         )}
       </Section>

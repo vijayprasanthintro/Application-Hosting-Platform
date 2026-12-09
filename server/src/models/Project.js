@@ -35,6 +35,7 @@ const projectSchema = new mongoose.Schema({
   framework: { type: String, default: '', trim: true, maxlength: 60 },
   repoUrl: { type: String, default: '', trim: true },
   branch: { type: String, default: 'main', trim: true },
+  workspaceRoot: { type: String, default: '', trim: true },
   frontend: { type: frontendConfigSchema, default: () => ({}) },
   backend: { type: backendConfigSchema, default: () => ({}) },
   env: { type: [envVarSchema], default: [] },
@@ -53,6 +54,7 @@ projectSchema.methods.toClient = function toClient() {
     framework: this.framework,
     repoUrl: this.repoUrl,
     branch: this.branch,
+    workspaceRoot: this.workspaceRoot || '',
     frontend: this.frontend || { enabled: false },
     backend: this.backend || { enabled: false },
     env: (this.env || []).map((v) => ({

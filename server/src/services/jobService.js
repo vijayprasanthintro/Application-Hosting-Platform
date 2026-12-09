@@ -26,6 +26,14 @@ async function completeJob(jobId, status = 'done', error = null) {
   return Job.findByIdAndUpdate(jobId, { $set: { status, lastError: error, doneAt: new Date(), leaseExpiresAt: null } }, { new: true });
 }
 
+async function renewLease(jobId, workerId, leaseMs = 60 * 1000) {
+  return Job.findOneAndUpdate(
+    { _id: jobId, claimedBy: workerId, status: 'claimed' },
+    { $set: { leaseExpiresAt: new Date(Date.now() + leaseMs) } },
+    { new: true }
+  );
+}
+
 async function requeueExpiredJobs() {
   const now = new Date();
   const expired = await Job.find({ status: 'claimed', leaseExpiresAt: { $lt: now } });
@@ -46,4 +54,4 @@ async function requeueExpiredJobs() {
   return results;
 }
 
-module.exports = { createJob, claimNextJob, isJobOwnedBy, completeJob, requeueExpiredJobs };
+module.exports = { createJob, claimNextJob, isJobOwnedBy, completeJob, renewLease, requeueExpiredJobs };

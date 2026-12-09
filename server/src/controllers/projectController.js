@@ -117,6 +117,10 @@ const createProject = asyncHandler(async (req, res) => {
     repoUrl = normalizeRepoUrl(data.repoUrl);
     if (!repoUrl) errors.push({ field: 'repoUrl', message: 'Repository URL must look like https://github.com/owner/repo.' });
   }
+  const workspaceRoot = req.body.workspaceRoot === undefined ? '' : String(req.body.workspaceRoot || '').trim();
+  if (workspaceRoot && workspaceRoot !== '.' && !isRelativePath(workspaceRoot)) {
+    errors.push({ field: 'workspaceRoot', message: 'Workspace root must be a relative path inside the repository (or "." / empty for repository root).' });
+  }
   validateComponent(req.body.frontend, 'frontend', errors);
   validateComponent(req.body.backend, 'backend', errors);
   if (errors.length) throw ApiError.badRequest('Validation failed.', errors);
@@ -132,6 +136,7 @@ const createProject = asyncHandler(async (req, res) => {
     framework: data.framework,
     repoUrl,
     branch: data.branch || 'main',
+    workspaceRoot: workspaceRoot === '.' ? '' : workspaceRoot,
     frontend: { enabled: DEFAULT_FRONTEND_BY_TYPE[data.type], ...(buildComponentInput(req.body.frontend, { withBuild: true, withOutput: true }) || {}) },
     backend: { enabled: DEFAULT_BACKEND_BY_TYPE[data.type], ...(buildComponentInput(req.body.backend, { withStart: true, withHealth: true, withPort: true }) || {}) },
   });
@@ -183,6 +188,11 @@ const updateProject = asyncHandler(async (req, res) => {
   if (body.type !== undefined) {
     if (!PROJECT_TYPES.includes(body.type)) errors.push({ field: 'type', message: `Type must be one of: ${PROJECT_TYPES.join(', ')}.` });
     else updates.type = body.type;
+  }
+  if (body.workspaceRoot !== undefined) {
+    const wr = String(body.workspaceRoot || '').trim();
+    if (wr && wr !== '.' && !isRelativePath(wr)) errors.push({ field: 'workspaceRoot', message: 'Workspace root must be a relative path inside the repository (or "." / empty for repository root).' });
+    else updates.workspaceRoot = wr === '.' ? '' : wr;
   }
 
   validateComponent(body.frontend, 'frontend', errors);

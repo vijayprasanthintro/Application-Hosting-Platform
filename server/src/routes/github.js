@@ -15,6 +15,10 @@ router.get('/connect', githubController.connect);
 router.get('/callback', githubController.callback);
 router.delete('/disconnect', githubController.disconnect);
 router.get('/repos', githubController.repos);
+router.get('/tree', githubController.tree);
+router.get('/analyze', githubController.analyze);
 router.post('/validate', githubController.validateRepo);
+router.post('/token', githubController.connectToken);
+router.post('/token/test', githubController.testToken);
 
 module.exports = router;

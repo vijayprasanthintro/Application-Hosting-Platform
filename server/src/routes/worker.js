@@ -13,5 +13,6 @@ router.get('/jobs/:jobId/state', workerController.jobState);
 router.post('/jobs/:jobId/status', workerController.reportStatus);
 router.post('/jobs/:jobId/logs', workerController.appendLogs);
 router.post('/jobs/:jobId/complete', workerController.completeJob);
+router.post('/jobs/:jobId/lease', workerController.renewLease);
 
 module.exports = router;

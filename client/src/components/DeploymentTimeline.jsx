@@ -3,7 +3,9 @@ import { StatusBadge } from './StatusBadge';
 
 function formatTime(value) {
   if (!value) return '';
-  return new Date(value).toLocaleTimeString();
+  const d = new Date(value);
+  if (Number.isNaN(d.getTime())) return '';
+  return d.toLocaleTimeString();
 }
 
 export function DeploymentTimeline({ deployment }) {

@@ -438,3 +438,30 @@ code, pre { font-family: var(--font-mono); font-size: 0.86em; }
   .table-responsive { overflow-x: auto; -webkit-overflow-scrolling: touch; }
   .stat .stat-value { font-size: 1.55rem; }
 }
+/* ----------------------------- root cause analysis ----------------------------- */
+.rca-card { border-left: 4px solid var(--violet-400); }
+.rca-card.rca-high { border-left-color: var(--green-500); }
+.rca-card.rca-medium { border-left-color: var(--amber-500); }
+.rca-card.rca-low { border-left-color: var(--red-500); }
+.rca-head { align-items: flex-start; }
+.rca-label { display: block; font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.07em; color: var(--text-soft); margin-bottom: 6px; }
+.rca-original { padding: 12px 14px; background: var(--ink-50); border: 1px solid var(--ink-100); border-radius: var(--radius-sm); margin-bottom: 16px; }
+.rca-original p { margin: 0; font-family: var(--font-mono); font-size: 0.8rem; color: var(--ink-700); white-space: pre-wrap; word-break: break-word; }
+.rca-confidence { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 10px 12px; margin-bottom: 16px; }
+.rca-confidence .rca-label { margin: 0; grid-column: 1 / -1; }
+.rca-meter { height: 8px; background: var(--ink-100); border-radius: 999px; overflow: hidden; min-width: 120px; }
+.rca-meter > span { display: block; height: 100%; border-radius: 999px; background: var(--violet-500); }
+.rca-meter-high > span { background: var(--green-500); }
+.rca-meter-medium > span { background: var(--amber-500); }
+.rca-meter-low > span { background: var(--red-500); }
+.rca-confidence-label { font-size: 0.8rem; color: var(--text-muted); text-transform: capitalize; }
+.rca-section { margin-bottom: 16px; }
+.rca-section p { margin: 0; color: var(--ink-700); font-size: 0.9rem; line-height: 1.6; }
+.rca-evidence { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 8px; }
+.rca-evidence li { font-family: var(--font-mono); font-size: 0.76rem; color: var(--ink-700); background: #f8f8fc; border: 1px solid var(--ink-100); border-radius: 6px; padding: 8px 10px; list-style: disc; white-space: pre-wrap; word-break: break-word; }
+.rca-note { margin: 0; padding: 10px 12px; background: var(--amber-50); border: 1px solid #f2d7a6; color: #92400e; border-radius: var(--radius-sm); font-size: 0.82rem; }
+@media (max-width: 640px) {
+  .rca-confidence { grid-template-columns: 1fr auto; }
+  .rca-confidence .rca-label { grid-column: 1 / -1; }
+  .rca-meter { grid-column: 1 / -1; }
+}

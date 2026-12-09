@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { endpoints } from '../services/api';
 import { Modal, Spinner } from './Ui';
 import { useToast } from '../context/ToastContext';
+import { GitHubImportWizard } from './GitHubImportWizard';
 
 const TYPES = [
   { value: 'static', label: 'Static website (HTML/CSS/JS)', frontend: true, backend: false },
@@ -19,6 +20,7 @@ function emptyForm() {
     framework: '',
     repoUrl: '',
     branch: 'main',
+    workspaceRoot: '',
     frontend: { enabled: true, rootDir: '', installCommand: 'npm install', buildCommand: 'npm run build', outputDir: 'dist', spaFallback: true },
     backend: { enabled: false, rootDir: '', installCommand: 'npm install', buildCommand: '', startCommand: 'npm start', port: 3000, healthCheckPath: '/' },
   };
@@ -34,6 +36,7 @@ function fromProject(project) {
     framework: project.framework || '',
     repoUrl: project.repoUrl || '',
     branch: project.branch || 'main',
+    workspaceRoot: project.workspaceRoot || '',
     frontend: { ...base.frontend, ...(project.frontend || {}) },
     backend: { ...base.backend, ...(project.backend || {}) },
   };
@@ -95,12 +98,17 @@ export function RepoPicker({ onSelect, onClose }) {
   );
 }
 
-export function ProjectForm({ initial, onSubmit, submitLabel = 'Create project', busy, error, githubConnected }) {
+export function ProjectForm({ initial, onSubmit, submitLabel = 'Create project', busy, error, githubConnected, autoImport = false }) {
   const [form, setForm] = useState(() => (initial ? fromProject(initial) : emptyForm()));
   const [manualToggles, setManualToggles] = useState(false);
   const [showPicker, setShowPicker] = useState(false);
+  const [showImportWizard, setShowImportWizard] = useState(false);
   const [validating, setValidating] = useState(false);
   const [validation, setValidation] = useState(null);
+
+  useEffect(() => {
+    if (autoImport && githubConnected) setShowImportWizard(true);
+  }, [autoImport, githubConnected]);
 
   useEffect(() => {
     if (initial) setForm(fromProject(initial));
@@ -182,9 +190,9 @@ export function ProjectForm({ initial, onSubmit, submitLabel = 'Create project',
         <div className="card-head">
           <h3>Repository</h3>
           {githubConnected ? (
-            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowPicker(true)}>Import from GitHub</button>
+            <button type="button" className="btn btn-secondary btn-sm" onClick={() => setShowImportWizard(true)}>Import from GitHub</button>
           ) : (
-            <span className="card-sub">Connect GitHub in Settings to browse repositories</span>
+            <span className="card-sub">Connect GitHub in Settings to browse and import repositories</span>
           )}
         </div>
         <div className="field">
@@ -202,9 +210,16 @@ export function ProjectForm({ initial, onSubmit, submitLabel = 'Create project',
             </span>
           ) : null}
         </div>
-        <div className="field">
-          <label htmlFor="pf-branch">Branch</label>
-          <input id="pf-branch" className="input" value={form.branch} onChange={(e) => set('branch', e.target.value)} placeholder="main" maxLength={200} />
+        <div className="grid-2">
+          <div className="field">
+            <label htmlFor="pf-branch">Branch</label>
+            <input id="pf-branch" className="input" value={form.branch} onChange={(e) => set('branch', e.target.value)} placeholder="main" maxLength={200} />
+          </div>
+          <div className="field">
+            <label htmlFor="pf-workspace">Workspace root (monorepo)</label>
+            <input id="pf-workspace" className="input" value={form.workspaceRoot} onChange={(e) => set('workspaceRoot', e.target.value)} placeholder=". (repository root)" />
+            <span className="hint">Leave empty for repository root. Use this when the app lives inside a workspace.</span>
+          </div>
         </div>
       </div>
 
@@ -298,6 +313,27 @@ export function ProjectForm({ initial, onSubmit, submitLabel = 'Create project',
           {submitLabel}
         </button>
       </div>
+
+      {showImportWizard ? (
+        <GitHubImportWizard
+          onClose={() => setShowImportWizard(false)}
+          onComplete={(payload) => {
+            setForm((prev) => ({
+              ...prev,
+              name: prev.name || payload.name || prev.name,
+              repoUrl: payload.repoUrl || prev.repoUrl,
+              branch: payload.branch || prev.branch,
+              workspaceRoot: payload.workspaceRoot || '',
+              type: payload.type || prev.type,
+              framework: payload.framework || prev.framework,
+              frontend: { ...prev.frontend, ...(payload.frontend || {}) },
+              backend: { ...prev.backend, ...(payload.backend || {}) },
+            }));
+            setManualToggles(true);
+            setValidation(null);
+          }}
+        />
+      ) : null}
 
       {showPicker ? (
         <RepoPicker

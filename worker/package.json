@@ -1,6 +1,6 @@
 {
   "name": "visabel-worker",
-  "version": "0.1.0",
+  "version": "0.3.0",
   "private": true,
   "description": "VISABEL deployment worker — polls the API server for jobs and executes builds/deployments.",
   "main": "src/index.js",

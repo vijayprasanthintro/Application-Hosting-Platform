@@ -1,19 +1,27 @@
 import { useEffect, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useNavigate, useSearchParams } from 'react-router-dom';
 import { endpoints } from '../services/api';
 import { ProjectForm } from '../components/ProjectForm';
 import { useToast } from '../context/ToastContext';
 
 export function ProjectNew() {
   const navigate = useNavigate();
+  const [searchParams] = useSearchParams();
   const { success, error: toastError } = useToast();
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(null);
   const [githubConnected, setGithubConnected] = useState(false);
+  const autoImport = searchParams.get('import') === '1' || searchParams.get('github') === 'connected';
 
   useEffect(() => {
     endpoints.githubStatus()
-      .then((status) => setGithubConnected(Boolean(status && status.connected)))
+      .then((status) => {
+        const connected = Boolean(status && status.connected);
+        setGithubConnected(connected);
+        if (searchParams.get('github') === 'connected' && connected) {
+          success('GitHub connected. Select a repository to import.');
+        }
+      })
       .catch(() => setGithubConnected(false));
   }, []);
 
@@ -44,6 +52,7 @@ export function ProjectNew() {
         busy={busy}
         error={error}
         githubConnected={githubConnected}
+        autoImport={autoImport}
       />
     </div>
   );

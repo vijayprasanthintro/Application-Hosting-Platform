@@ -36,7 +36,7 @@ module.exports = {
   executor: executor === 'docker' ? 'docker' : 'simulator',
   pollIntervalMs: Number(process.env.WORKER_POLL_INTERVAL_MS || 2500),
   heartbeatIntervalMs: Number(process.env.WORKER_HEARTBEAT_INTERVAL_MS || 15000),
-  buildRoot: process.env.WORKER_BUILD_ROOT || path.join(os.tmpdir(), 'visabel-builds'),
+  buildRoot: process.env.VISABEL_BUILD_DIR || process.env.WORKER_BUILD_ROOT || path.join('/home/vijay', 'visabel-builds'),
   publicHost: process.env.WORKER_PUBLIC_HOST || 'localhost',
   version: require('../package.json').version,
 };

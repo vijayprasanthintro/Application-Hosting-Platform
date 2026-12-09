@@ -24,6 +24,18 @@ const deploymentSchema = new mongoose.Schema({
     message: { type: String, default: null },
     category: { type: String, default: null },
     explanation: { type: String, default: null },
+    component: { type: String, default: null },
+    kind: { type: String, default: null },
+  },
+  rootCauseAnalysis: {
+    analysisStatus: { type: String, default: null },
+    rootCause: { type: String, default: null },
+    confidence: { type: Number, default: 0 },
+    evidence: { type: [String], default: [] },
+    suggestedFix: { type: String, default: null },
+    category: { type: String, default: null },
+    phase: { type: String, default: null },
+    analyzedAt: { type: Date, default: null },
   },
   healthCheck: {
     status: { type: String, default: null },
@@ -41,6 +53,19 @@ const deploymentSchema = new mongoose.Schema({
 }, { timestamps: true });
 
 deploymentSchema.methods.toClient = function toClient() {
+  const rca = this.rootCauseAnalysis && this.rootCauseAnalysis.analysisStatus
+    ? {
+        analysisStatus: this.rootCauseAnalysis.analysisStatus,
+        rootCause: this.rootCauseAnalysis.rootCause,
+        confidence: this.rootCauseAnalysis.confidence,
+        evidence: Array.isArray(this.rootCauseAnalysis.evidence) ? this.rootCauseAnalysis.evidence : [],
+        suggestedFix: this.rootCauseAnalysis.suggestedFix,
+        category: this.rootCauseAnalysis.category || null,
+        phase: this.rootCauseAnalysis.phase || null,
+        analyzedAt: this.rootCauseAnalysis.analyzedAt || null,
+      }
+    : null;
+
   return {
     id: String(this._id),
     projectId: String(this.projectId),
@@ -54,6 +79,7 @@ deploymentSchema.methods.toClient = function toClient() {
     jobId: this.jobId ? String(this.jobId) : null,
     url: this.url,
     error: this.error && this.error.message ? this.error : null,
+    rootCauseAnalysis: rca,
     healthCheck: this.healthCheck && this.healthCheck.status ? this.healthCheck : null,
     logsAvailable: this.logsAvailable,
     logSeq: this.logSeq,

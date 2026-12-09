@@ -1,0 +1,42 @@
+test('nginx permission error: classifies mkdir client_temp Permission denied as container_permissions', () => {
+  const result = analyze({
+    error: { phase: 'healthcheck', message: 'nginx: mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)', category: 'health_check' },
+    logs: [
+      { stream: 'stdout', line: 'nginx: mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)' },
+    ],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /Nginx cannot create its temporary client-body directory/);
+  assert.match(evidenceText(result), /mkdir.*client_temp|Permission denied/);
+  assert.ok(result.confidence > 0 && result.confidence <= 100);
+});
+
+test('peer dependency conflict requires ERESOLVE: does not match unrelated warnings', () => {
+  // A React peer dependency warning should NOT trigger the peer dependency rule
+  const result = analyze({
+    error: { phase: 'build', message: 'React peer dependency conflict: React requires React^18.0.0 but you have React^17.0.0 installed', category: 'unknown' },
+    logs: [
+      { stream: 'stderr', line: 'React peer dependency conflict: React requires React^18.0.0 but you have React^17.0.0 installed' },
+    ],
+  });
+
+  // Should not be a completed peer dependency diagnosis
+  assert.notEqual(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  // If it completes, it should not claim peer dependency conflict
+  if (result.analysisStatus === ANALYSIS_STATUSES.COMPLETED) {
+    assert.ok(!result.rootCause.includes('peer dependency conflict'), 'Expected no peer dependency claim without ERESOLVE');
+  }
+});
+
+test('peer dependency conflict IS diagnosed when ERESOLVE is present', () => {
+  const result = analyze({
+    error: { phase: 'build', message: 'ERESOLVE could not resolve dependencies: peer dep conflict', category: 'build_failure' },
+    logs: [
+      { stream: 'stderr', line: 'ERESOLVE could not resolve dependencies: peer dep conflict' },
+    ],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /peer dependency|ERESOLVE/i);
+});

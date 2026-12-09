@@ -6,10 +6,12 @@ const userSchema = new mongoose.Schema({
   passwordHash: { type: String, required: true, select: false },
   github: {
     connected: { type: Boolean, default: false },
+    method: { type: String, enum: ['oauth', 'pat', null], default: null },
     login: { type: String },
     accountId: { type: String },
     avatarUrl: { type: String },
     tokenCipher: { type: String, select: false },
+    tokenSuffix: { type: String, default: null },
     scopes: [{ type: String }],
     connectedAt: { type: Date },
   },
@@ -22,8 +24,10 @@ userSchema.methods.toClient = function toClient() {
     email: this.email,
     github: {
       connected: Boolean(this.github && this.github.connected),
+      method: (this.github && this.github.method) || null,
       login: (this.github && this.github.login) || null,
       avatarUrl: (this.github && this.github.avatarUrl) || null,
+      tokenSuffix: (this.github && this.github.tokenSuffix) || null,
       connectedAt: (this.github && this.github.connectedAt) || null,
     },
     createdAt: this.createdAt,

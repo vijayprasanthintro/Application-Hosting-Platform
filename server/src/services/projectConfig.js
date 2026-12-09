@@ -36,7 +36,7 @@ function mergeComponent(defaults, stored) {
 function resolveDeploymentConfig(project) {
   const type = project.type || 'static';
   const defaults = DEFAULTS[type] || DEFAULTS.static;
-  const result = { type, framework: project.framework || null, frontend: null, backend: null };
+  const result = { type, framework: project.framework || null, workspaceRoot: (project.workspaceRoot || '').trim(), frontend: null, backend: null };
 
   if (defaults.frontend) {
     const merged = mergeComponent(defaults.frontend, project.frontend);

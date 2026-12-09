@@ -78,4 +78,13 @@ const completeJob = asyncHandler(async (req, res) => {
   res.json({ ok: true, ...result });
 });
 
-module.exports = { heartbeat, claimJob, jobState, reportStatus, appendLogs, completeJob };
+const renewLease = asyncHandler(async (req, res) => {
+  const deploymentService = require('../services/deploymentService');
+  const result = await deploymentService.renewJobLease({
+    jobId: req.params.jobId,
+    workerId: req.workerId,
+  });
+  res.json(result);
+});
+
+module.exports = { heartbeat, claimJob, jobState, reportStatus, appendLogs, completeJob, renewLease };

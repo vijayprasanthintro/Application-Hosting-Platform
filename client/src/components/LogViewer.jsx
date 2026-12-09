@@ -1,4 +1,4 @@
-import { useEffect, useRef } from 'react';
+﻿import { useEffect, useRef } from 'react';
 
 export function LogViewer({ lines = [], autoScroll = true, emptyMessage = 'No log output yet.' }) {
   const ref = useRef(null);

@@ -8,14 +8,23 @@ function assertSafeRepoUrl(repoUrl) {
   }
 }
 
+function authHeader(token) {
+  // GitHub HTTPS git accepts Basic auth for PATs (classic/fine-grained) and OAuth tokens.
+  // Use x-access-token as the username; token is never embedded in the URL.
+  const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
+  return `AUTHORIZATION: basic ${basic}`;
+}
+
 async function cloneRepository({ repoUrl, branch, token, destDir, onLog }) {
   assertSafeRepoUrl(repoUrl);
   await fs.promises.mkdir(path.dirname(destDir), { recursive: true });
   await fs.promises.rm(destDir, { recursive: true, force: true });
 
   const args = [];
+  // Prevent credential helpers from prompting or using stale cached creds.
+  args.push('-c', 'credential.helper=');
   if (token) {
-    args.push('-c', `http.extraheader=Authorization: Bearer ${token}`);
+    args.push('-c', `http.extraheader=${authHeader(token)}`);
   }
   args.push('clone', '--depth', '1', '--branch', branch, '--single-branch', '--', repoUrl, destDir);
 
@@ -38,8 +47,13 @@ async function cloneRepository({ repoUrl, branch, token, destDir, onLog }) {
 }
 
 function onStderrSafe(line, onLog) {
-  // git prints progress on stderr; keep it but strip any token accidentally echoed.
-  onLog('stderr', String(line).replace(/Authorization: Bearer\s+\S+/gi, 'Authorization: Bearer [REDACTED]'));
+  // git prints progress on stderr; keep it but strip any token/header accidentally echoed.
+  const redacted = String(line)
+    .replace(/AUTHORIZATION:\s*basic\s+\S+/gi, 'AUTHORIZATION: basic [REDACTED]')
+    .replace(/AUTHORIZATION:\s*bearer\s+\S+/gi, 'AUTHORIZATION: bearer [REDACTED]')
+    .replace(/Authorization: Bearer\s+\S+/gi, 'Authorization: Bearer [REDACTED]')
+    .replace(/x-access-token:[^@\s]+/gi, 'x-access-token:[REDACTED]');
+  onLog('stderr', redacted);
 }
 
 function detectPackageManager(rootDir) {
