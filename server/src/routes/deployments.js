@@ -10,6 +10,7 @@ router.post('/', deploymentController.createDeployment);
 router.post('/redeploy', deploymentController.redeploy);
 router.get('/:deploymentId', deploymentController.getDeployment);
 router.get('/:deploymentId/logs', deploymentController.getLogs);
+router.post('/:deploymentId/recover', deploymentController.recover);
 router.post('/:deploymentId/cancel', deploymentController.cancel);
 router.post('/:deploymentId/stop', deploymentController.stop);
 router.post('/:deploymentId/restart', deploymentController.restart);

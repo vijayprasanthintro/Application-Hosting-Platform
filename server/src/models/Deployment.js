@@ -35,6 +35,7 @@ const deploymentSchema = new mongoose.Schema({
   },
   rootCauseAnalysis: {
     analysisStatus: { type: String, default: null },
+    file:String, line:Number, assessment:String,
     rootCause: { type: String, default: null },
     confidence: { type: Number, default: 0 },
     evidence: { type: [String], default: [] },
@@ -65,6 +66,7 @@ deploymentSchema.methods.toClient = function toClient() {
   const rca = this.rootCauseAnalysis && this.rootCauseAnalysis.analysisStatus
     ? {
         analysisStatus: this.rootCauseAnalysis.analysisStatus,
+        file:this.rootCauseAnalysis.file, line:this.rootCauseAnalysis.line, assessment:this.rootCauseAnalysis.assessment,
         rootCause: this.rootCauseAnalysis.rootCause,
         confidence: this.rootCauseAnalysis.confidence,
         evidence: Array.isArray(this.rootCauseAnalysis.evidence) ? this.rootCauseAnalysis.evidence : [],
@@ -75,6 +77,14 @@ deploymentSchema.methods.toClient = function toClient() {
       }
     : null;
 
+  const primary=this.components?.frontend || this.components?.backend;
+  const verified=this.status==='ready' && !this.simulated && primary?.publicVerified===true &&
+    primary.publicUrl===this.url && /^https:\/\/[a-z0-9.-]+(?::\d+)?\/?$/i.test(this.url || '');
+  const components=this.components?Object.fromEntries(['frontend','backend'].filter(k=>this.components[k]).map(k=>{
+    const c=this.components[k];
+    return [k,{status:c.status,healthCheck:c.healthCheck,publicVerified:verified,
+      publicUrl:verified?this.url:null,url:verified?this.url:null,publicUrlError:c.publicUrlError || null}];
+  })):null;
   return {
     id: String(this._id),
     projectId: String(this.projectId),
@@ -86,7 +96,7 @@ deploymentSchema.methods.toClient = function toClient() {
     executor: this.executor,
     workerId: this.workerId,
     jobId: this.jobId ? String(this.jobId) : null,
-    url: this.simulated || this.status !== 'ready' ? null : this.url,
+    url:verified?this.url:null, publicVerified:verified,
     recoveryOf: this.recoveryOf?.toString() || null, recoveryDepth:this.recoveryDepth,
     attemptsHistory:this.attemptsHistory,
     error: this.error && this.error.message ? this.error : null,
@@ -96,7 +106,7 @@ deploymentSchema.methods.toClient = function toClient() {
     logSeq: this.logSeq,
     cancelRequested: this.cancelRequested,
     pendingAction: this.pendingAction,
-    components: this.components || null,
+    components,
     executionNote: this.executionNote,
     startedAt: this.startedAt,
     finishedAt: this.finishedAt,

@@ -295,7 +295,10 @@ function extractEnvNames(project) {
 }
 
 function buildResult({ status, rootCause, confidence, evidence, suggestedFix, redact }) {
+  const match=(evidence || []).join('\n').match(/(?:^|[\s(])((?:(?:client|server|app|src|lib|pages|components)\/)?(?:[\w-]+\/)*[\w.-]+\.(?:[cm]?[jt]sx?|json|css|vue)):(\d{1,6})(?::\d+)?(?:\b|$)/m);
+  const location=match && !match[1].includes('node_modules/') && Number(match[2])>0?{file:match[1],line:Number(match[2])}:{};
   return {
+    ...location,assessment:status===ANALYSIS_STATUSES.COMPLETED?'probable':'insufficient',
     rootCause: truncate(redact(rootCause)),
     confidence: clampConfidence(confidence),
     evidence: Array.isArray(evidence) ? evidence.filter(Boolean).slice(0, MAX_EVIDENCE_LINES) : [],
@@ -410,15 +413,24 @@ function analyze(input = {}) {
   const storageKind = STORAGE_CATEGORIES.has(kind)
     ? kind
     : (STORAGE_CATEGORIES.has(category.toUpperCase()) ? category.toUpperCase() : '');
+  const proxy=/API proxy verification failed|API returned the frontend shell/i;
+  const dns=/querySrv.*(?:ECONNREFUSED|ENOTFOUND|ETIMEOUT).*mongodb/i;
+  const database=/Mongo(?:Network|ServerSelection|Timeout)Error|MongooseServerSelectionError/i;
+  if(proxy.test(message))return completed('The required API response was not verified through the frontend proxy.',95,
+    pickEvidence(lines,[proxy],redact,{fallback}),'Check the internal backend port, the /api/ prefix, the protected route and the API readiness response.');
+  if(dns.test(combined))return completed('MongoDB service discovery failed during the DNS SRV lookup.',96,
+    pickEvidence(lines,[dns],redact,{fallback}),'Verify the cluster name and SRV support on the development resolver before retrying. Check VISABEL_DNS_SERVERS on the platform API.');
+  if(database.test(combined))return completed('The application could not establish a MongoDB connection.',80,
+    pickEvidence(lines,[database],redact,{fallback}),'Check database availability, network policy and the backend database configuration.');
   const diskEvidence = DISK_SPACE_PATTERNS.some((pattern) => pattern.test(combined));
   const storagePermission = storageKind === 'STORAGE_PERMISSION_DENIED'
-    || (/EACCES|permission denied|read-only file system/i.test(combined) && /workspace|build root|visabel-builds/i.test(combined));
+    || combined.split('\n').some(l=>/EACCES|permission denied|read-only file system/i.test(l) && /workspace|build root|visabel-builds/i.test(l) && !/nginx/i.test(l));
   if (storagePermission) {
     return completed(
       'The build workspace filesystem is not writable by the worker process (storage permission denied), so the repository could not be cloned or built.',
       88,
       pickEvidence(lines, [/EACCES|permission denied|read-only file system/i, /workspace|build root|visabel-builds/i], redact, { fallback }),
-      'Fix the ownership/permissions of VISABEL_BUILD_DIR (it must be writable by the worker user, e.g. chown -R $USER /home/vijay/visabel-builds) or point it at a writable persistent volume, then redeploy.'
+      'Have the operator verify the private workspace is writable by its owner and has available quota before retrying.'
     );
   }
   if (storageKind === 'INODE_EXHAUSTED' || (diskEvidence && /inode/i.test(combined))) {

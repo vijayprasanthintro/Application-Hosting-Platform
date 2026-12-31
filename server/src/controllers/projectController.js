@@ -212,6 +212,10 @@ const updateProject = asyncHandler(async (req, res) => {
 const deleteProject = asyncHandler(async (req, res) => {
   const project = await Project.findOne({ _id: req.params.projectId, userId: req.user._id });
   if (!project) throw ApiError.notFound('Project not found.');
+  if(await Deployment.exists({projectId:project._id,$or:[
+    {status:{$in:['queued','building','deploying']}},{activeLease:{$ne:null}},{pendingAction:{$ne:null}},
+    {simulated:false,containerRef:{$ne:null}},{simulated:false,components:{$ne:null}}
+  ]}))throw ApiError.conflict('Retain the project until its jobs and owned resources are reconciled.');
   const deployments = await Deployment.find({ projectId: project._id }).select('_id').lean();
   const deploymentIds = deployments.map((d) => d._id);
   if (deploymentIds.length) await DeploymentLog.deleteMany({ deploymentId: { $in: deploymentIds } });

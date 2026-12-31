@@ -176,7 +176,7 @@ async function redeployProject({ projectId, userId }) {
 async function getDeploymentUrl({ deploymentId, userId }) {
   const deployment = await getOwnedDeployment(deploymentId, userId);
   if (deployment.status !== 'ready') return null;
-  return deployment.url;
+  return deployment.toClient().url;
 }
 
 async function deploymentLogSystem(deploymentId, message) {
@@ -235,7 +235,7 @@ async function analyzeDeploymentFailure(deployment, { workerId } = {}) {
 
     deployment.rootCauseAnalysis = {
       analysisStatus: result.analysisStatus,
-      rootCause: result.rootCause,
+      rootCause: result.rootCause, file:result.file, line:result.line, assessment:result.assessment,
       confidence: Number(result.confidence) || 0,
       evidence: Array.isArray(result.evidence) ? result.evidence.slice(0, 10) : [],
       suggestedFix: result.suggestedFix,
@@ -514,7 +514,7 @@ async function requeueExpiredJobsOnce() {
       if (!d) continue;
       const r=d.receipt;
       await Job.updateOne({_id:job._id,status:'claimed',leaseId:job.leaseId,leaseExpiresAt:{$lte:new Date()}},
-        {$set:{status:r.retryMs?'pending':r.status,lastLease:job.leaseId,lastOutcome:r.status,lastWorker:job.claimedBy,
+        {$set:{status:r.retryMs?'pending':r.status,started:!r.retryMs,lastLease:job.leaseId,lastOutcome:r.status,lastWorker:job.claimedBy,
           claimedBy:null,leaseId:null,doneAt:r.retryMs?null:new Date(),leaseExpiresAt:null,nextRunAt:new Date(Date.now()+r.retryMs)},
           ...(r.retryMs?{$inc:{storageRetries:1}}:{})});
     }

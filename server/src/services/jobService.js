@@ -36,7 +36,7 @@ function renewLease(jobId, workerId, leaseId) {
 async function finish(job, status, error, retryMs = 0, storage = false) {
   const patch = { status, lastError: error || null, doneAt: new Date(), leaseExpiresAt: null,
     lastLease: job.leaseId, lastWorker: job.claimedBy, lastOutcome: status, leaseId: null, claimedBy: null };
-  if (retryMs) Object.assign(patch,{status:'pending', doneAt:null, nextRunAt:new Date(Date.now()+retryMs)});
+  if (retryMs) Object.assign(patch,{started:false,status:'pending', doneAt:null, nextRunAt:new Date(Date.now()+retryMs)});
   const result = await Job.findOneAndUpdate(owned(job._id, job.claimedBy, job.leaseId),
     { $set: patch, ...(storage ? { $inc:{ storageRetries:1 } } : {}) }, {new:true});
   if (!result) throw ApiError.forbidden('Lease expired or superseded.');

@@ -263,8 +263,8 @@ test('full-stack component status, service health and URLs persist for dashboard
   assert.equal(fetched.body.deployment.url, 'https://demo.example.com');
   assert.deepEqual(fetched.body.deployment.components.frontend.healthCheck, components.frontend.healthCheck);
   assert.deepEqual(fetched.body.deployment.components.backend.healthCheck, components.backend.healthCheck);
-  assert.equal(fetched.body.deployment.components.frontend.localUrl, components.frontend.localUrl);
-  assert.equal(fetched.body.deployment.components.backend.localUrl, components.backend.localUrl);
+  assert.equal(fetched.body.deployment.components.frontend.localUrl,undefined);
+  assert.equal(fetched.body.deployment.publicVerified,true);
 });
 
 test('stop and restart flow through worker jobs', async () => {
@@ -360,4 +360,44 @@ test('dashboard overview aggregates real data', async () => {
   assert.ok(Array.isArray(res.body.recentDeployments));
   assert.ok(res.body.github);
   assert.ok(res.body.deploymentMode);
+});
+
+test('recovery requires the owner, positive consent, a failed parent and at most one child',async()=>{
+  const p=await createProject();
+  const id=(await createDeployment(user,p.id)).body.deployment.id;
+  const recover=(client,confirm=true,target=id)=>apiFetch('/api/deployments/'+target+'/recover',{method:'POST',cookies:client.cookies,body:{confirm,action:'retry-current-config'}});
+  assert.equal((await recover(user)).status,409);
+  assert.equal((await apiFetch('/api/projects/'+p.id,{method:'DELETE',cookies:user.cookies})).status,409);
+  const claim=await workerFetch('/api/worker/v1/jobs/pending',{method:'GET',workerId});
+  const base='/api/worker/v1/jobs/'+claim.body.payload.jobId;
+  const status=body=>workerFetch(base+'/status',{method:'POST',workerId,body});
+  await status({status:'building'});
+  const failed=await status({status:'failed',error:{phase:'build',message:'querySrv ECONNREFUSED _mongodb._tcp.example.test'}});
+  assert.equal(failed.status,200);
+  assert.equal((await recover(other)).status,404);
+  assert.equal((await recover(user,false)).status,400);
+  const results=await Promise.all([recover(user),recover(user)]);
+  assert.deepEqual(results.map(r=>r.status).sort(),[201,409]);
+  const child=results.find(r=>r.status===201).body.deployment;
+  assert.equal(child.recoveryOf,id);
+  const rerun=await workerFetch('/api/worker/v1/jobs/pending',{method:'GET',workerId});
+  const retry=body=>workerFetch('/api/worker/v1/jobs/'+rerun.body.payload.jobId+'/status',{method:'POST',workerId,body});
+  await retry({status:'building',simulated:true});
+  assert.equal((await retry({status:'ready',simulated:true})).status,200);
+  const original=(await apiFetch('/api/deployments/'+id,{cookies:user.cookies})).body;
+  assert.equal(original.deployment.status,'failed');
+  assert.match(original.deployment.rootCauseAnalysis.rootCause,/DNS SRV/);
+  assert.deepEqual(original.recovery,{id:child.id,status:'ready',simulated:true});
+  await Deployment.updateOne({_id:child.id},{$set:{status:'failed',recoveryDepth:2}});
+  assert.equal((await recover(user,true,child.id)).status,409);
+});
+
+test('diagnostics use supported evidence and distinguish workspace from nginx',()=>{
+  const {analyze}=require('../src/services/rootCauseAnalyzer');
+  const result=analyze({message:'API proxy verification failed at src/main.js:37:1'});
+  assert.equal(result.file,'src/main.js');
+  assert.equal(result.line,37);
+  assert.equal(result.assessment,'probable');
+  assert.match(analyze({message:'Workspace available\nnginx: mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)'}).rootCause,/nginx/i);
+  assert.equal(analyze({message:'Unknown failure'}).file,undefined);
 });

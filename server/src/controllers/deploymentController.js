@@ -30,9 +30,11 @@ const getDeployment = asyncHandler(async (req, res) => {
   const deployment = await deploymentService.getDeploymentStatus({ deploymentId: req.params.deploymentId, userId: req.user._id });
   const project = await Project.findById(deployment.projectId).select('name type').lean();
   const job = deployment.jobId ? await Job.findById(deployment.jobId).lean() : null;
+  const recovery=await Deployment.findOne({recoveryOf:deployment._id,userId:req.user._id}).select('_id status simulated').lean();
   const workerStatus = await deploymentService.getWorkerStatus();
   res.json({
     deployment: { ...deployment.toClient(), projectName: project ? project.name : 'Unknown project', projectType: project ? project.type : null },
+    recovery:recovery?{id:String(recovery._id),status:recovery.status,simulated:recovery.simulated}:null,
     job: job ? { id: String(job._id), status: job.status, attempts: job.attempts, maxAttempts: job.maxAttempts, lastError: job.lastError } : null,
     workerStatus,
   });
@@ -64,6 +66,26 @@ const redeploy = asyncHandler(async (req, res) => {
   res.status(201).json({ deployment: deployment.toClient(), workerStatus });
 });
 
+const recover = asyncHandler(async (req,res)=>{
+  const userId=req.user._id;
+  const source=await deploymentService.getDeploymentStatus({deploymentId:req.params.deploymentId,userId});
+  if(req.body?.action!=='retry-current-config' || req.body?.confirm!==true)
+    throw ApiError.badRequest('Confirm a retry with the current project settings.');
+  if(source.status!=='failed' || source.pendingAction || source.activeLease || source.recoveryDepth>=2)
+    throw ApiError.conflict('This attempt cannot be recovered.');
+  // Fail closed even on installations with automatic index creation disabled.
+  const indexes=await Deployment.collection.indexes();
+  if(!indexes.some(i=>i.unique && i.key.recoveryKey===1 && Object.keys(i.key).length===1))
+    throw ApiError.conflict('Recovery requires the unique recovery index.');
+  try {
+    const deployment=await deploymentService.createDeployment({projectId:source.projectId,userId,kind:'redeploy',recovery:source});
+    res.status(201).json({deployment:deployment.toClient()});
+  } catch(err) {
+    if(err.code===11000)throw ApiError.conflict('A recovery attempt already exists.');
+    throw err;
+  }
+});
+
 const cancel = asyncHandler(async (req, res) => {
   const deployment = await deploymentService.cancelDeployment({ deploymentId: req.params.deploymentId, userId: req.user._id });
   res.json({ deployment: deployment.toClient() });
@@ -83,4 +105,4 @@ const workerStatus = asyncHandler(async (req, res) => {
   res.json(await deploymentService.getWorkerStatus());
 });
 
-module.exports = { listDeployments, getDeployment, getLogs, createDeployment, redeploy, cancel, stop, restart, workerStatus };
+module.exports = { recover, listDeployments, getDeployment, getLogs, createDeployment, redeploy, cancel, stop, restart, workerStatus };
