@@ -24,7 +24,7 @@ test('build root honours VISABEL_BUILD_DIR', () => {
 test('build root defaults to the persistent path, not the tmpdir', () => {
   clearBuildEnv();
   const config = freshConfig();
-  assert.equal(config.buildRoot, path.join('/home/vijay', 'visabel-builds'));
+  assert.equal(config.buildRoot, path.join(require('node:os').homedir(), 'visabel-builds'));
   assert.ok(!config.buildRoot.includes('tmp'), 'default build root must not be inside /tmp');
   clearBuildEnv();
 });

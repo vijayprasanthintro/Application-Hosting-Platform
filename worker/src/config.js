@@ -20,15 +20,15 @@ function loadRootEnv() {
       if ((value.startsWith('"') && value.endsWith('"')) || (value.startsWith("'") && value.endsWith("'"))) {
         value = value.slice(1, -1);
       }
-      if (process.env[key] === undefined) process.env[key] = value;
+      if (/^(?:WORKER_[A-Z_]+|VISABEL_BUILD_DIR)$/.test(key) && process.env[key] === undefined) process.env[key] = value;
     }
   } catch { /* ignore */ }
 }
 
-loadRootEnv();
+if(process.env.NODE_ENV!=='test') loadRootEnv();
 
 const executor = (process.env.WORKER_EXECUTOR || 'simulator').toLowerCase();
-const buildRoot = process.env.VISABEL_BUILD_DIR || process.env.WORKER_BUILD_ROOT || path.join('/home/vijay', 'visabel-builds');
+const buildRoot = process.env.VISABEL_BUILD_DIR || process.env.WORKER_BUILD_ROOT || path.join(os.homedir(), 'visabel-builds');
 
 // /tmp is often a small tmpfs (RAM-backed). Cloning + building there fills it
 // up ("No space left on device"). Warn loudly instead of silently falling back.
@@ -46,10 +46,10 @@ function buildRootWarning(value) {
 module.exports = {
   // Default matches VISABEL server default/dev setup (port 5050 in this workspace).
   // If your API runs elsewhere, set WORKER_SERVER_URL explicitly.
-  serverUrl: (process.env.WORKER_SERVER_URL || 'http://localhost:5050').replace(/\/+$/, ''),
-  workerSecret: process.env.WORKER_SHARED_SECRET || 'visabel-dev-worker-secret-do-not-use-in-production',
-  workerId: process.env.WORKER_ID || `worker-${os.hostname()}-${process.pid}`,
-  executor: executor === 'docker' ? 'docker' : 'simulator',
+  serverUrl: (process.env.WORKER_SERVER_URL || 'http://127.0.0.1:5050').replace(/\/+$/, ''),
+  workerSecret: process.env.WORKER_SHARED_SECRET || '',
+  workerId: process.env.WORKER_ID || `worker-${os.hostname()}`,
+  executor,
   pollIntervalMs: Number(process.env.WORKER_POLL_INTERVAL_MS || 2500),
   heartbeatIntervalMs: Number(process.env.WORKER_HEARTBEAT_INTERVAL_MS || 15000),
   buildRoot,

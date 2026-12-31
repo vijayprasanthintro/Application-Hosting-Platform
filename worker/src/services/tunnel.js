@@ -1,10 +1,11 @@
 const { spawn, execFile } = require('child_process');
+const {cleanEnvironment}=require('./process');
 const config = require('../config');
 
 const TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
 
 function tunnelEnabled() {
-  return String(config.tunnel || 'none').toLowerCase() !== 'none' && config.tunnel !== false;
+  return config.tunnel === 'cloudflare';
 }
 
 function cloudflaredBin() {
@@ -18,7 +19,7 @@ function parseTrycloudflareUrl(text) {
 
 function cloudflaredAvailable() {
   return new Promise((resolve) => {
-    execFile(cloudflaredBin(), ['--version'], { timeout: 10000 }, (err) => resolve(!err));
+    execFile(cloudflaredBin(), ['--version'], { timeout: 10000, env:cleanEnvironment() }, (err) => resolve(!err));
   });
 }
 
@@ -31,13 +32,13 @@ async function startTunnel(localPort, { onLog, timeoutMs = 30000 } = {}) {
   if (!tunnelEnabled()) return null;
   const available = await cloudflaredAvailable();
   if (!available) {
-    if (onLog) onLog('system', 'Cloudflare tunnel requested but the cloudflared binary was not found. Falling back to the local URL. Install cloudflared or set WORKER_TUNNEL=none.');
+    if (onLog) onLog('system', 'Cloudflare tunnel requested but the cloudflared binary was not found. Install cloudflared or set WORKER_TUNNEL=none.');
     return null;
   }
 
   const child = spawn(cloudflaredBin(), ['tunnel', '--url', `http://127.0.0.1:${localPort}`, '--no-autoupdate'], {
     stdio: ['ignore', 'pipe', 'pipe'],
-    windowsHide: true,
+    windowsHide: true, env:cleanEnvironment(),
   });
 
   let url = null;
@@ -67,7 +68,7 @@ async function startTunnel(localPort, { onLog, timeoutMs = 30000 } = {}) {
       if (!line.trim()) continue;
       logs.push(line.slice(0, 500));
       if (logs.length > 200) logs.shift();
-      if (onLog) onLog('system', `[tunnel] ${line}`);
+      // Disclose the public address only after verification.
       if (!url) {
         url = parseTrycloudflareUrl(line);
         if (url) finish(null);
@@ -84,15 +85,9 @@ async function startTunnel(localPort, { onLog, timeoutMs = 30000 } = {}) {
   return promise;
 }
 
-function stopTunnel(childOrPid) {
-  const pid = typeof childOrPid === 'number' ? childOrPid : childOrPid && childOrPid.pid;
-  if (!pid) return false;
-  try {
-    process.kill(pid);
-    return true;
-  } catch {
-    return false;
-  }
+function stopTunnel(child) {
+  if (!child || child.exitCode!==null || child.signalCode!==null || child.killed) return false;
+  return child.kill();
 }
 
 module.exports = { startTunnel, stopTunnel, parseTrycloudflareUrl, tunnelEnabled, cloudflaredAvailable };

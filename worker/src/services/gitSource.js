@@ -8,52 +8,33 @@ function assertSafeRepoUrl(repoUrl) {
   }
 }
 
-function authHeader(token) {
-  // GitHub HTTPS git accepts Basic auth for PATs (classic/fine-grained) and OAuth tokens.
-  // Use x-access-token as the username; token is never embedded in the URL.
-  const basic = Buffer.from(`x-access-token:${token}`).toString('base64');
-  return `AUTHORIZATION: basic ${basic}`;
-}
-
-async function cloneRepository({ repoUrl, branch, token, destDir, onLog }) {
+async function cloneRepository({repoUrl,branch,token,destDir,onLog=()=>{},signal,run=runProcess}) {
   assertSafeRepoUrl(repoUrl);
-  await fs.promises.mkdir(path.dirname(destDir), { recursive: true });
-  await fs.promises.rm(destDir, { recursive: true, force: true });
-
-  const args = [];
-  // Prevent credential helpers from prompting or using stale cached creds.
-  args.push('-c', 'credential.helper=');
-  if (token) {
-    args.push('-c', `http.extraheader=${authHeader(token)}`);
-  }
-  args.push('clone', '--depth', '1', '--branch', branch, '--single-branch', '--', repoUrl, destDir);
-
-  await runProcess('git', args, {
-    onStdout: (line) => onLog('stdout', line),
-    onStderr: (line) => onStderrSafe(line, onLog),
-    timeoutMs: 5 * 60 * 1000,
-  });
-
-  let sha = null;
-  let message = null;
-  let author = null;
+  if(!/^[\w][\w./-]{0,199}$/.test(branch) || branch.includes('..') || !path.isAbsolute(destDir))
+    throw Error('Invalid clone parameters.');
+  await fs.promises.mkdir(destDir,{mode:0o700});
+  const env={GIT_CONFIG_NOSYSTEM:'1',GIT_CONFIG_GLOBAL:require('os').devNull,
+    GIT_TERMINAL_PROMPT:'0',GCM_INTERACTIVE:'never',GIT_CONFIG_COUNT:'3',
+    GIT_CONFIG_KEY_0:'credential.helper',GIT_CONFIG_VALUE_0:'',
+    GIT_CONFIG_KEY_1:'http.followRedirects',GIT_CONFIG_VALUE_1:'false',
+    GIT_CONFIG_KEY_2:'core.hooksPath',GIT_CONFIG_VALUE_2:require('os').devNull};
+  const basic=token && Buffer.from('x-access-token:'+token).toString('base64');
+  const auth=basic?{GIT_CONFIG_COUNT:'4',GIT_CONFIG_KEY_3:'http.https://github.com/.extraheader',
+    GIT_CONFIG_VALUE_3:'Authorization: Basic '+basic}:{};
+  const args=['clone','--depth','1','--branch',branch,'--single-branch','--no-recurse-submodules','--',repoUrl,destDir];
   try {
-    sha = (await runProcess('git', ['-C', destDir, 'rev-parse', 'HEAD'])).stdout.trim();
-    message = (await runProcess('git', ['-C', destDir, 'log', '-1', '--pretty=%s'])).stdout.trim() || null;
-    author = (await runProcess('git', ['-C', destDir, 'log', '-1', '--pretty=%an'])).stdout.trim() || null;
-  } catch { /* commit metadata is best-effort */ }
-
-  return { dir: destDir, commit: { sha, message, author } };
-}
-
-function onStderrSafe(line, onLog) {
-  // git prints progress on stderr; keep it but strip any token/header accidentally echoed.
-  const redacted = String(line)
-    .replace(/AUTHORIZATION:\s*basic\s+\S+/gi, 'AUTHORIZATION: basic [REDACTED]')
-    .replace(/AUTHORIZATION:\s*bearer\s+\S+/gi, 'AUTHORIZATION: bearer [REDACTED]')
-    .replace(/Authorization: Bearer\s+\S+/gi, 'Authorization: Bearer [REDACTED]')
-    .replace(/x-access-token:[^@\s]+/gi, 'x-access-token:[REDACTED]');
-  onLog('stderr', redacted);
+    await run('git',args,{env:{...env,...auth},signal,timeoutMs:300000,secrets:[basic,token]});
+    const {stdout}=await run('git',['-C',destDir,'log','-1','--format=%H%n%s%n%an'],{env,signal,timeoutMs:15000});
+    const [sha,message,author]=stdout.split('\n');
+    if(!/^[a-f0-9]{40}$/.test(sha))throw Error('Invalid commit');
+    onLog('system','Checked out '+sha.slice(0,12));
+    return {dir:destDir,commit:{sha,message:message?.slice(0,256),author:author?.slice(0,120)}};
+  } catch(err) {
+    const kind=/branch .*not found/i.test(err.message)?'branch missing':
+      /authentication|credentials|403|401|username/i.test(err.message)?'authentication failed':
+      /not found/i.test(err.message)?'repository unavailable':/timed out/i.test(err.message)?'timeout':'checkout failed';
+    throw Object.assign(Error('GitHub clone '+kind),{phase:'clone',cloneKind:kind});
+  }
 }
 
 function detectPackageManager(rootDir) {

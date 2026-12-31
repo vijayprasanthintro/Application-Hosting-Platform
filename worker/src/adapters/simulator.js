@@ -37,7 +37,7 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
     await sleep(STEP_MS);
   }
 
-  onStatus('deploying');
+  await onStatus('deploying');
   onLog('stdout', `[SIMULATED] Starting application container — simulated.`);
   await sleep(STEP_MS);
   onLog('stdout', `[SIMULATED] Waiting for health check — simulated.`);
@@ -49,13 +49,13 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
     onLog('stdout', `[SIMULATED] Serving static output and verifying index.html — simulated.`);
   }
 
-  const url = `http://sim-${projectSlug}--${shortId}.visabel.test`;
-  onLog('stdout', `[SIMULATED] Deployment ready at ${url} (simulated URL — it does not resolve in a browser).`);
+  const url = null;
+  onLog('stdout','[SIMULATED] Workflow complete. No deployment was created.');
   return {
     url,
     containerRef: `sim-${payload.deploymentId}`,
     simulated: true,
-    healthCheck: { status: 'healthy', code: 200 },
+    healthCheck: null,
     commit: null,
   };
 }
@@ -72,9 +72,9 @@ async function restart({ payload, onLog }) {
   await sleep(STEP_MS);
   onLog('stdout', `[SIMULATED] Health check passed — deployment running again (simulated).`);
   return {
-    url: payload.target.url,
+    url: null,
     containerRef: payload.target.containerRef || `sim-${payload.target.deploymentId}`,
-    healthCheck: { status: 'healthy', code: 200 },
+    healthCheck: null,
   };
 }
 

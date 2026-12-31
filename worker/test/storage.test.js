@@ -57,7 +57,7 @@ test('filesystemStats reports real totals, usage and inodes', async () => {
   assert.equal(stats.inodes.percentUsed, 75);
 });
 
-test('low disk space throws a structured DISK_SPACE_EXHAUSTED error after cleanup', async () => {
+test('low disk space throws a structured DISK_SPACE_EXHAUSTED error without cleanup', async () => {
   const root = await makeRoot();
   const dockerCalls = [];
   const runDocker = async (cmd, args) => { dockerCalls.push(args.join(' ')); return { stdout: '', stderr: '' }; };
@@ -78,15 +78,13 @@ test('low disk space throws a structured DISK_SPACE_EXHAUSTED error after cleanu
       return true;
     }
   );
-  // Safe cleanup must have been attempted: build cache + dangling images only.
-  assert.ok(dockerCalls.some((c) => c === 'builder prune -f'));
-  assert.ok(dockerCalls.some((c) => c === 'image prune -f'));
+  assert.deepEqual(dockerCalls, []);
   assert.ok(!dockerCalls.some((c) => c.includes('prune -a')), 'must never prune all images');
   assert.ok(!dockerCalls.some((c) => c.includes('volume')), 'must never touch volumes');
   assert.ok(!dockerCalls.some((c) => c.includes('rm ')), 'must never remove containers');
 });
 
-test('successful cleanup frees space and lets the deployment continue', async () => {
+test('a second storage sample shows enough space and lets the deployment continue', async () => {
   const root = await makeRoot();
   await makeDir(root, 'old-deployment', 30);
   const statfs = sequenceStatfs([{ bavail: 10 }, { bavail: 800000 }]);
@@ -100,8 +98,8 @@ test('successful cleanup frees space and lets the deployment continue', async ()
   });
   assert.equal(result.ok, true);
   assert.equal(result.recovered, true);
-  assert.ok(result.actions.some((a) => a.action === 'workspace_prune'));
-  assert.ok(!fs.existsSync(path.join(root, 'old-deployment')), 'abandoned workspace should be removed');
+  assert.deepEqual(result.actions, []);
+  assert.ok(fs.existsSync(path.join(root,'old-deployment')));
 });
 
 test('active deployment workspaces are never deleted', async () => {
@@ -112,8 +110,8 @@ test('active deployment workspaces are never deleted', async () => {
   try {
     const result = await storage.pruneWorkspaces(root, { retentionDays: 7, onLog: noopLog });
     assert.ok(fs.existsSync(active), 'active workspace must survive pruning');
-    assert.ok(!fs.existsSync(stale), 'stale workspace should be pruned');
-    assert.ok(result.removed.includes(stale));
+    assert.ok(fs.existsSync(stale));
+    assert.deepEqual(result.removed,[]);
     assert.ok(!result.removed.includes(active));
   } finally {
     storage.markInactive(active);
@@ -126,16 +124,16 @@ test('recent workspaces are kept (crash recovery respects retention)', async () 
   const old = await makeDir(root, 'old-deployment', 10);
   const result = await storage.pruneWorkspaces(root, { retentionDays: 7, onLog: noopLog });
   assert.ok(fs.existsSync(recent));
-  assert.ok(!fs.existsSync(old));
-  assert.equal(result.removed.length, 1);
+  assert.ok(fs.existsSync(old));
+  assert.equal(result.removed.length, 0);
 });
 
-test('docker cleanup failure is recorded, not silently swallowed', async () => {
+test('shared Docker cleanup is disabled', async () => {
   const failDocker = async () => { throw new Error('docker daemon is not running'); };
   const actions = await storage.pruneDocker({ runDocker: failDocker, onLog: noopLog });
-  assert.equal(actions.length, 2);
+  assert.equal(actions.length, 1);
   assert.ok(actions.every((a) => a.ok === false));
-  assert.match(actions[0].error, /daemon/);
+  assert.match(actions[0].error, /disabled/);
 });
 
 test('docker storage check is honest when docker is unavailable', async () => {

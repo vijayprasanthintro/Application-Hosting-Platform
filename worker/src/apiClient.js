@@ -13,7 +13,7 @@ class ApiClient {
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const response = await fetch(`${this.serverUrl}${path}`, {
-        method,
+        method, redirect:'error',
         headers: {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${this.workerSecret}`,
@@ -33,6 +33,7 @@ class ApiClient {
         err.data = data;
         throw err;
       }
+      if (data?.raw || (path.endsWith('/heartbeat') && data?.ok!==true)) throw Error('Invalid API response');
       return data;
     } finally {
       clearTimeout(timer);

@@ -101,7 +101,7 @@ test('runner executes a simulated deploy job and reports ready', async () => {
   const statusNames = received.statuses.map((s) => s.body.status);
   assert.deepEqual(statusNames, ['building', 'deploying', 'ready']);
   assert.ok(received.statuses.every((s) => s.body.simulated === true), 'simulator must label every status as simulated');
-  assert.equal(received.statuses.at(-1).body.url, 'http://sim-runner-test-app--12345678.visabel.test');
+  assert.equal(received.statuses.at(-1).body.url, null);
   assert.ok(received.logs.length > 0);
   assert.ok(received.logs.every((l) => l.line.includes('[SIMULATED]')), 'every simulator log line must be labelled');
   assert.deepEqual(received.completes, [{ status: 'done' }]);
@@ -168,6 +168,7 @@ test('simulator never fabricates real network access', async () => {
     checkCancelled: async () => false,
   });
   assert.equal(result.simulated, true);
-  assert.ok(result.url.includes('.visabel.test'), 'simulated URLs use the reserved .test TLD so they cannot resolve');
+  assert.equal(result.url,null);
+  assert.equal(result.healthCheck,null);
   assert.ok(logs.every((l) => l.line.includes('[SIMULATED]')));
 });

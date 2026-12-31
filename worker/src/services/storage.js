@@ -1,18 +1,6 @@
-'use strict';
-
-/**
- * Smart disk-space management for the deployment worker.
- *
- * All checks use the real filesystem (fs.statfs) of the configured build root —
- * never the Windows host's free space, which says nothing about WSL/Docker
- * storage. Cleanup is conservative: active workspaces are tracked in-process and
- * skipped, Docker cleanup is limited to build cache and dangling images, and
- * volumes/containers are never touched.
- */
-
+// Storage checks never authorize removal. Only a verified workspace owner may clean up.
 const fs = require('fs');
 const path = require('path');
-const { runProcess } = require('./process');
 
 const HISTORY_FILE = '.visabel-cleanup-history.jsonl';
 const HISTORY_MAX_BYTES = 64 * 1024;
@@ -91,7 +79,7 @@ async function filesystemStats(dir, { statfs } = {}) {
  * Docker storage usage, best effort. Uses the Docker root dir (which may live on
  * a different filesystem than the build workspace) plus `docker system df`.
  */
-async function dockerStorage({ runDocker = runProcess, statfs } = {}) {
+async function dockerStorage({ runDocker, statfs } = {}) {
   const result = { available: false, rootDir: null, filesystem: null, df: null, error: null };
   try {
     const info = await runDocker('docker', ['info', '--format', '{{.DockerRootDir}}'], { timeoutMs: 15000 });
@@ -150,66 +138,8 @@ async function readHistory(dir, limit = 20) {
   }
 }
 
-/**
- * Remove abandoned per-deployment workspace directories older than the
- * retention window. Active workspaces and freshly-used directories are kept.
- */
-async function pruneWorkspaces(dir, { retentionDays = 7, now = Date.now(), onLog = () => {}, keep = [] } = {}) {
-  const result = { removed: [], kept: 0, failed: [] };
-  const keepSet = new Set((keep || []).map(workspaceKey));
-  let entries = [];
-  try {
-    entries = await fs.promises.readdir(dir, { withFileTypes: true });
-  } catch {
-    return result;
-  }
-  const cutoff = now - Math.max(1, Number(retentionDays) || 7) * 24 * 60 * 60 * 1000;
-  for (const entry of entries) {
-    if (!entry.isDirectory()) continue;
-    const full = path.join(dir, entry.name);
-    if (isActive(full) || keepSet.has(workspaceKey(full))) { result.kept += 1; continue; }
-    try {
-      const stat = await fs.promises.stat(full);
-      if (stat.mtimeMs >= cutoff) { result.kept += 1; continue; }
-      await fs.promises.rm(full, { recursive: true, force: true });
-      result.removed.push(full);
-      onLog('system', `[storage] Removed abandoned workspace ${entry.name} (last modified ${new Date(stat.mtimeMs).toISOString()}).`);
-    } catch (err) {
-      result.failed.push({ path: full, error: err.message });
-      onLog('system', `[storage] Could not remove workspace ${entry.name}: ${err.message}`);
-    }
-  }
-  return result;
-}
-
-/**
- * Safe Docker cleanup: build cache and dangling (unused) images only.
- * Never containers, never tagged images in use, never volumes.
- */
-async function pruneDocker({ runDocker = runProcess, onLog = () => {}, pruneImages = true } = {}) {
-  const actions = [];
-  try {
-    const out = await runDocker('docker', ['builder', 'prune', '-f'], { timeoutMs: 120000 });
-    const text = `${(out && out.stdout) || ''}${(out && out.stderr) || ''}`.trim();
-    actions.push({ action: 'docker_builder_prune', ok: true, output: text.slice(-300) });
-    onLog('system', `[storage] Docker build cache pruned.${text ? ` ${text.split(/\r?\n/).filter(Boolean).slice(-1)[0]}` : ''}`);
-  } catch (err) {
-    actions.push({ action: 'docker_builder_prune', ok: false, error: err.message });
-    onLog('system', `[storage] Docker build cache prune failed: ${err.message}`);
-  }
-  if (pruneImages) {
-    try {
-      const out = await runDocker('docker', ['image', 'prune', '-f'], { timeoutMs: 120000 });
-      const text = `${(out && out.stdout) || ''}${(out && out.stderr) || ''}`.trim();
-      actions.push({ action: 'docker_image_prune', ok: true, output: text.slice(-300) });
-      onLog('system', `[storage] Dangling Docker images pruned.${text ? ` ${text.split(/\r?\n/).filter(Boolean).slice(-1)[0]}` : ''}`);
-    } catch (err) {
-      actions.push({ action: 'docker_image_prune', ok: false, error: err.message });
-      onLog('system', `[storage] Docker image prune failed: ${err.message}`);
-    }
-  }
-  return actions;
-}
+async function pruneWorkspaces(dir) { return {removed:[],kept:(await fs.promises.readdir(dir)).length}; }
+async function pruneDocker() { return [{ok:false,error:'Shared cleanup disabled.'}]; }
 
 function storageError(kind, message, details = {}) {
   const err = new Error(message);
@@ -221,21 +151,12 @@ function storageError(kind, message, details = {}) {
   return err;
 }
 
-/**
- * Pre-deployment guard: verify the build filesystem has room, run safe cleanup
- * when it does not, re-check, and fail with a structured storage error when
- * space still is not sufficient. Never deletes active workspaces.
- */
 async function ensureSpace({
   dir,
   requiredBytes = 0,
   minFreeBytes = 0,
-  retentionDays = 7,
   onLog = () => {},
   statfs,
-  runDocker,
-  now = Date.now(),
-  allowDockerCleanup = true,
 } = {}) {
   await fs.promises.mkdir(dir, { recursive: true });
   const needed = Math.max(0, Number(requiredBytes) || 0) + Math.max(0, Number(minFreeBytes) || 0);
@@ -243,7 +164,7 @@ async function ensureSpace({
   const actions = [];
 
   const problem = (stats) => {
-    if (stats.unsupported) return null;
+    if (stats.unsupported) throw Error('Storage telemetry unavailable.');
     if (stats.inodes && stats.inodes.available < MIN_FREE_INODES) return 'inode';
     if (Number(stats.available) < needed) return 'space';
     return null;
@@ -255,15 +176,11 @@ async function ensureSpace({
     return { ok: true, before, after: before, actions, recovered: false };
   }
 
-  onLog('system', `[storage] Low storage at ${before.path}: ${formatBytes(before.available)} available, ${formatBytes(needed)} required (${reason}). Starting safe cleanup.`);
-  const pruned = await pruneWorkspaces(dir, { retentionDays, now, onLog });
-  if (pruned.removed.length) actions.push({ action: 'workspace_prune', ok: true, removed: pruned.removed.length });
-  if (allowDockerCleanup) actions.push(...await pruneDocker({ runDocker, onLog }));
-
+  onLog('system', `[storage] Low storage at ${before.path}: ${formatBytes(before.available)} available, ${formatBytes(needed)} required (${reason}). Rechecking available space.`);
   const after = await filesystemStats(dir, { statfs });
   reason = problem(after);
   await recordHistory(dir, {
-    type: 'auto_recovery',
+    type: 'storage_check',
     reason: reason || 'recovered',
     availableBefore: before.available,
     availableAfter: after.available,
@@ -281,7 +198,7 @@ async function ensureSpace({
   if (reason === 'space') {
     throw storageError(
       'DISK_SPACE_EXHAUSTED',
-      `Not enough free disk space in the build workspace (${after.path}): ${formatBytes(after.available)} available, ${formatBytes(needed)} required (workspace ${after.percentUsed}% used). Safe cleanup was attempted but did not free enough. Free space on the worker or set VISABEL_BUILD_DIR to a larger persistent volume, then redeploy.`,
+      `Not enough free disk space in the build workspace (${after.path}): ${formatBytes(after.available)} available, ${formatBytes(needed)} required (workspace ${after.percentUsed}% used). Check the dedicated storage quota.`,
       { filesystem: after.path, availableBytes: after.available, requiredBytes: needed, percentUsed: after.percentUsed, actions }
     );
   }
