@@ -20,6 +20,9 @@ function settings(env) {
     check(Number.isSafeInteger(n) && n > 0 && n <= max, key);
     return n;
   };
+  const deployMode = env.VISABEL_DEPLOY_MODE || 'simulator';
+  check(['simulator','docker'].includes(deployMode),'VISABEL_DEPLOY_MODE');
+  check(deployMode !== 'docker' || !!env.WORKER_SHARED_SECRET,'WORKER_SHARED_SECRET');
   const port = number('PORT', 5050, 65535);
   const host = env.API_HOST || '127.0.0.1';
   check(isIP(host), 'API_HOST');
@@ -63,7 +66,7 @@ function settings(env) {
   const dnsServers = (env.VISABEL_DNS_SERVERS || '').split(',').map(v => v.trim()).filter(Boolean);
   check(!dnsServers.length || (nodeEnv === 'development' && dnsServers.every(v => isIP(v))), 'VISABEL_DNS_SERVERS');
   return {
-    nodeEnv, isProduction, isTest, host, port, mongoUri, dbName, dnsServers, jwtSecret, jwtExpiresIn,
+    deployMode, nodeEnv, isProduction, isTest, host, port, mongoUri, dbName, dnsServers, jwtSecret, jwtExpiresIn,
     workerSecret, encryptionKey, clientOrigin, appUrl, cookieSecure,
     github: { clientId: githubClientId, clientSecret: githubClientSecret,
       callbackUrl: endpoint('GITHUB_CALLBACK_URL', appUrl + '/api/github/callback'), enabled: !!githubClientId },

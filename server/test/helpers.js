@@ -80,8 +80,12 @@ async function workerHeaders(extra = {}) {
   };
 }
 
-async function workerFetch(path, { method = 'GET', body, workerId } = {}) {
+const leases = new Map();
+async function workerFetch(path, { method = 'GET', body, workerId, leaseId, executor='docker' } = {}) {
+  if (path.endsWith('/pending')) await workerFetch('/api/worker/v1/heartbeat',{method:'POST',workerId,body:{executor}});
   const headers = await workerHeaders({ workerId });
+  const lease = leaseId ?? leases.get(workerId+'/'+path.split('/')[5]);
+  if (lease) headers['X-Visabel-Lease']=lease;
   const response = await fetch(`${baseUrl}${path}`, {
     method,
     headers: { ...headers, 'Content-Type': 'application/json' },
@@ -90,6 +94,7 @@ async function workerFetch(path, { method = 'GET', body, workerId } = {}) {
   const text = await response.text();
   let json = null;
   if (text) { try { json = JSON.parse(text); } catch { json = { raw: text }; } }
+  if (json?.job?.leaseId) leases.set(workerId+'/'+json.payload.jobId,json.job.leaseId);
   return { status: response.status, body: json, workerId: headers['X-Visabel-Worker-Id'] };
 }
 

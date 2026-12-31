@@ -22,7 +22,7 @@ const register = asyncHandler(async (req, res) => {
     password: { required: true, type: 'string', min: 8, max: 128, trim: false },
   });
   if (!isEmail(data.email)) throw ApiError.badRequest('Please provide a valid email address.', [{ field: 'email', message: 'Invalid email.' }]);
-  if (!isStrongPassword(data.password)) {
+  if (Buffer.byteLength(data.password)>72 || !isStrongPassword(data.password)) {
     throw ApiError.badRequest('Password is too weak.', [{ field: 'password', message: 'Use at least 8 characters including a letter and a number.' }]);
   }
   const email = data.email.toLowerCase();
@@ -74,13 +74,14 @@ const changePassword = asyncHandler(async (req, res) => {
     currentPassword: { required: true, type: 'string', min: 1, max: 128, trim: false },
     newPassword: { required: true, type: 'string', min: 8, max: 128, trim: false },
   });
-  if (!isStrongPassword(data.newPassword)) {
+  if (Buffer.byteLength(data.newPassword)>72 || !isStrongPassword(data.newPassword)) {
     throw ApiError.badRequest('New password is too weak.', [{ field: 'newPassword', message: 'Use at least 8 characters including a letter and a number.' }]);
   }
   const user = await User.findById(req.user._id).select('+passwordHash');
   if (!(await bcrypt.compare(data.currentPassword, user.passwordHash))) {
     throw ApiError.unauthorized('Current password is incorrect.', 'INVALID_CREDENTIALS');
   }
+  user.sessionVersion += 1;
   user.passwordHash = await bcrypt.hash(data.newPassword, 10);
   await user.save();
   setAuthCookies(res, user);

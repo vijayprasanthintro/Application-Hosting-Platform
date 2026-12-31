@@ -4,10 +4,12 @@ class ApiClient {
     this.workerSecret = workerSecret;
     this.workerId = workerId;
     this.timeoutMs = timeoutMs;
+    this.leases = new Map();
   }
 
   async request(method, path, body) {
     const controller = new AbortController();
+    const lease = this.leases.get(path.split('/')[5]);
     const timer = setTimeout(() => controller.abort(), this.timeoutMs);
     try {
       const response = await fetch(`${this.serverUrl}${path}`, {
@@ -16,6 +18,7 @@ class ApiClient {
           'Content-Type': 'application/json',
           Authorization: `Bearer ${this.workerSecret}`,
           'X-Visabel-Worker-Id': this.workerId,
+          ...(lease ? { 'X-Visabel-Lease': lease } : {}),
         },
         body: body === undefined ? undefined : JSON.stringify(body),
         signal: controller.signal,
@@ -37,7 +40,14 @@ class ApiClient {
   }
 
   heartbeat(info) { return this.request('POST', '/api/worker/v1/heartbeat', info); }
-  claimJob() { return this.request('GET', '/api/worker/v1/jobs/pending'); }
+  async claimJob() {
+    const claim = await this.request('GET', '/api/worker/v1/jobs/pending');
+    if (claim?.job?.leaseId) {
+      this.leases.clear();
+      this.leases.set(claim.payload.jobId, claim.job.leaseId);
+    }
+    return claim;
+  }
   reportStatus(jobId, update) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/status`, update); }
   appendLogs(jobId, lines) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/logs`, { lines }); }
   completeJob(jobId, status, error) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/complete`, { status, error }); }

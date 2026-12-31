@@ -24,7 +24,7 @@ const claimJob = asyncHandler(async (req, res) => {
 });
 
 const jobState = asyncHandler(async (req, res) => {
-  const job = await Job.findById(req.params.jobId);
+  const job = await require('../services/jobService').isJobOwnedBy(req.params.jobId,req.workerId,req.leaseId);
   if (!job || job.claimedBy !== req.workerId) throw ApiError.forbidden('Job is not claimed by this worker.');
   const subjectId = job.type === 'deploy' ? job.deploymentId : job.targetDeploymentId;
   const deployment = subjectId ? await Deployment.findById(subjectId).lean() : null;
@@ -40,14 +40,14 @@ const reportStatus = asyncHandler(async (req, res) => {
   const deploymentService = require('../services/deploymentService');
   const body = req.body || {};
   const deployment = await deploymentService.reportJobStatus({
-    jobId: req.params.jobId,
+    jobId: req.params.jobId, leaseId: req.leaseId,
     workerId: req.workerId,
     update: {
       status: body.status,
       commit: body.commit,
       simulated: body.simulated,
       executor: body.executor,
-      workerId: body.workerId,
+      workerId: req.workerId,
       containerRef: body.containerRef,
       components: body.components,
       url: body.url,
@@ -62,7 +62,7 @@ const appendLogs = asyncHandler(async (req, res) => {
   const deploymentService = require('../services/deploymentService');
   const body = req.body || {};
   res.json(await deploymentService.appendJobLogs({
-    jobId: req.params.jobId,
+    jobId: req.params.jobId, leaseId: req.leaseId,
     workerId: req.workerId,
     lines: body.lines || [],
   }));
@@ -72,7 +72,7 @@ const completeJob = asyncHandler(async (req, res) => {
   const deploymentService = require('../services/deploymentService');
   const body = req.body || {};
   const result = await deploymentService.completeJob({
-    jobId: req.params.jobId,
+    jobId: req.params.jobId, leaseId: req.leaseId,
     workerId: req.workerId,
     status: body.status || 'done',
     error: body.error || null,
@@ -83,7 +83,7 @@ const completeJob = asyncHandler(async (req, res) => {
 const renewLease = asyncHandler(async (req, res) => {
   const deploymentService = require('../services/deploymentService');
   const result = await deploymentService.renewJobLease({
-    jobId: req.params.jobId,
+    jobId: req.params.jobId, leaseId: req.leaseId,
     workerId: req.workerId,
   });
   res.json(result);

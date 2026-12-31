@@ -15,8 +15,8 @@ function readToken(req) {
   return { token: null, fromCookie: false };
 }
 
-function signToken(user) {
-  return jwt.sign({ sub: String(user._id), email: user.email }, config.jwtSecret, {
+function signToken(user, issued = Math.floor(Date.now() / 1000)) {
+  return jwt.sign({ sub: String(user._id), email: user.email, sid: user.sessionVersion || 0, issued }, config.jwtSecret, {
     expiresIn: config.jwtExpiresIn,
   });
 }
@@ -57,22 +57,26 @@ function maybeRenewSession(req, res, user, payload) {
     if (lifetime <= 0) return;
     const remaining = expiresAt - now;
     if (remaining > lifetime / 2) return;
-    res.cookie(TOKEN_COOKIE, signToken(user), authCookieOptions());
+    res.cookie(TOKEN_COOKIE, signToken(user, payload.issued || payload.iat), authCookieOptions());
   } catch { /* session renewal must never fail a request */ }
 }
 
 async function loadUserFromToken(token) {
   let payload;
   try {
-    payload = jwt.verify(token, config.jwtSecret);
+    payload = jwt.verify(token, config.jwtSecret, { algorithms: ['HS256'] });
   } catch (err) {
     if (err.name === 'TokenExpiredError') {
       throw ApiError.unauthorized('Your session has expired. Please sign in again.', 'SESSION_EXPIRED');
     }
     throw ApiError.unauthorized('Invalid session. Please sign in again.', 'SESSION_INVALID');
   }
+  const issued = Number(payload.issued || payload.iat);
+  if (!issued || !payload.exp || Date.now() - issued * 1000 > SESSION_MAX_AGE_MS) {
+    throw ApiError.unauthorized('Please sign in again.', 'SESSION_EXPIRED');
+  }
   const user = await User.findById(payload.sub).select('+passwordHash');
-  if (!user) throw ApiError.unauthorized('Account no longer exists.', 'SESSION_INVALID');
+  if (!user || (payload.sid || 0) !== user.sessionVersion) throw ApiError.unauthorized('Account no longer exists.', 'SESSION_INVALID');
   return { user, payload };
 }
 

@@ -15,7 +15,9 @@ function requireWorkerAuth(req, res, next) {
   if (!token || !timingSafeEqualString(token, config.workerSecret)) {
     return next(new ApiError(401, 'Invalid worker credentials.', 'WORKER_UNAUTHORIZED'));
   }
-  const workerId = (req.get('x-visabel-worker-id') || `worker-${crypto.randomBytes(3).toString('hex')}`).slice(0, 64);
+  const workerId = req.get('x-visabel-worker-id') || '';
+  if (!/^[a-zA-Z0-9_.-]{1,64}$/.test(workerId)) return next(ApiError.badRequest('Invalid worker ID.'));
+  req.leaseId = req.get('x-visabel-lease');
   req.workerId = workerId;
   next();
 }

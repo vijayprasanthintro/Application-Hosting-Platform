@@ -12,7 +12,7 @@ function ensureCsrfCookie(req, res, next) {
     res.cookie(CSRF_COOKIE, token, {
       httpOnly: false,
       sameSite: 'lax',
-      secure: process.env.COOKIE_SECURE === 'true',
+      secure: require('../config/env').cookieSecure,
       path: '/',
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
@@ -28,7 +28,7 @@ function requireCsrf(req, res, next) {
   if (SAFE_METHODS.has(req.method)) return next();
   const cookieToken = req.cookies && req.cookies[CSRF_COOKIE];
   const headerToken = req.get(CSRF_HEADER);
-  if (!cookieToken || !headerToken || cookieToken.length !== headerToken.length ||
+  if (!cookieToken || !headerToken || Buffer.byteLength(cookieToken) !== Buffer.byteLength(headerToken) ||
       !crypto.timingSafeEqual(Buffer.from(cookieToken), Buffer.from(headerToken))) {
     return next(new ApiError(403, 'CSRF token missing or invalid. Refresh the page and try again.', 'CSRF_INVALID'));
   }

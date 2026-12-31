@@ -128,7 +128,7 @@ test('full deploy lifecycle: queued -> building -> deploying -> ready, with logs
   const fetched = await apiFetch(`/api/deployments/${deploymentId}`, { cookies: user.cookies });
   assert.equal(fetched.body.deployment.status, 'ready');
   assert.equal(fetched.body.deployment.simulated, true);
-  assert.equal(fetched.body.deployment.url, 'http://sim-lifecycle.visabel.test');
+  assert.equal(fetched.body.deployment.url, null, 'simulated URLs must never be published');
   assert.equal(fetched.body.deployment.source.commitSha, 'def5678');
   assert.ok(fetched.body.deployment.logsAvailable);
 
@@ -153,7 +153,7 @@ test('deployments and logs are private to their owner', async () => {
 });
 
 test('secret environment values are redacted from logs', async () => {
-  const project = await createProject(user, { name: 'Secret Logs' });
+  const project = await createProject(user, { name: 'Secret Logs', type: 'node' });
   await apiFetch(`/api/projects/${project.id}/env`, {
     method: 'POST', cookies: user.cookies, body: { name: 'API_SECRET', value: 'super-secret-value-123', scope: 'backend' },
   });
@@ -249,8 +249,8 @@ test('full-stack component status, service health and URLs persist for dashboard
 
   await workerFetch(`/api/worker/v1/jobs/${jobId}/status`, { method: 'POST', workerId, body: { status: 'building', workerId } });
   const components = {
-    frontend: { status: 'ready', url: 'https://demo.example.com', localUrl: 'http://127.0.0.1:41000', healthCheck: { status: 'healthy', code: 200 }, publicVerified: true },
-    backend: { status: 'ready', url: 'https://demo.example.com', localUrl: 'http://127.0.0.1:41001', healthCheck: { status: 'healthy', code: 200 }, publicVerified: true },
+    frontend: { status: 'ready', url: 'https://demo.example.com', publicUrl: 'https://demo.example.com', localUrl: 'http://127.0.0.1:41000', healthCheck: { status: 'healthy', code: 200 }, publicVerified: true },
+    backend: { status: 'ready', url: 'https://demo.example.com', publicUrl: 'https://demo.example.com', localUrl: 'http://127.0.0.1:41001', healthCheck: { status: 'healthy', code: 200 }, publicVerified: true },
   };
   await workerFetch(`/api/worker/v1/jobs/${jobId}/status`, {
     method: 'POST', workerId,

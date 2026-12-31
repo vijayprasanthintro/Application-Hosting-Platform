@@ -3,6 +3,7 @@ const mongoose = require('mongoose');
 const userSchema = new mongoose.Schema({
   name: { type: String, required: true, trim: true, minlength: 2, maxlength: 60 },
   email: { type: String, required: true, unique: true, lowercase: true, trim: true, index: true },
+  sessionVersion: { type: Number, default: 0 },
   passwordHash: { type: String, required: true, select: false },
   github: {
     connected: { type: Boolean, default: false },

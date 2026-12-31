@@ -17,6 +17,12 @@ const deploymentSchema = new mongoose.Schema({
   simulated: { type: Boolean, default: false },
   executor: { type: String, default: null },
   workerId: { type: String, default: null },
+  activeLease: String,
+  receipt: Object,
+  recoveryOf: { type: mongoose.Schema.Types.ObjectId, ref:'Deployment', default:null },
+  recoveryKey: String,
+  recoveryDepth: {type:Number,default:0},
+  attemptsHistory: {type:[Object],default:[]},
   jobId: { type: mongoose.Schema.Types.ObjectId, ref: 'Job', default: null },
   url: { type: String, default: null },
   error: {
@@ -53,6 +59,8 @@ const deploymentSchema = new mongoose.Schema({
   finishedAt: { type: Date, default: null },
 }, { timestamps: true });
 
+deploymentSchema.index({recoveryKey:1},{unique:true,sparse:true});
+
 deploymentSchema.methods.toClient = function toClient() {
   const rca = this.rootCauseAnalysis && this.rootCauseAnalysis.analysisStatus
     ? {
@@ -78,7 +86,9 @@ deploymentSchema.methods.toClient = function toClient() {
     executor: this.executor,
     workerId: this.workerId,
     jobId: this.jobId ? String(this.jobId) : null,
-    url: this.url,
+    url: this.simulated || this.status !== 'ready' ? null : this.url,
+    recoveryOf: this.recoveryOf?.toString() || null, recoveryDepth:this.recoveryDepth,
+    attemptsHistory:this.attemptsHistory,
     error: this.error && this.error.message ? this.error : null,
     rootCauseAnalysis: rca,
     healthCheck: this.healthCheck && this.healthCheck.status ? this.healthCheck : null,

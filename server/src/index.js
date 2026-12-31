@@ -11,8 +11,11 @@ async function main() {
     logger.info(`GitHub integration: ${require('./services/githubService').isConfigured() ? 'configured' : 'not configured (see docs/github-setup.md)'}`);
   });
 
+  const sweep = setInterval(() => require('./services/deploymentService').requeueExpiredJobsOnce().catch(() => logger.warn('Queue reconciliation failed')),15000);
+  sweep.unref();
   const shutdown = async (signal) => {
     logger.info(`${signal} received, shutting down.`);
+    clearInterval(sweep);
     server.close(async () => {
       try { await require('mongoose').disconnect(); } finally { process.exit(0); }
     });
