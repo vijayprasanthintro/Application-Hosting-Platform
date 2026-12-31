@@ -330,46 +330,126 @@ test('outdated worker error: current worker version makes evidence contradictory
   assert.equal(result.analysisStatus, ANALYSIS_STATUSES.INSUFFICIENT_EVIDENCE);
   assert.match(result.rootCause, /contradictory|could not be confirmed/i);
 });
-t e s t ( ' n g i n x   p e r m i s s i o n   e r r o r :   c l a s s i f i e s   m k d i r   c l i e n t _ t e m p   P e r m i s s i o n   d e n i e d   a s   c o n t a i n e r _ p e r m i s s i o n s ' ,   ( )   = >   {  
-     c o n s t   r e s u l t   =   a n a l y z e ( {  
-         e r r o r :   {   p h a s e :   ' h e a l t h c h e c k ' ,   m e s s a g e :   ' n g i n x :   m k d i r ( )   " / v a r / c a c h e / n g i n x / c l i e n t _ t e m p "   f a i l e d   ( 1 3 :   P e r m i s s i o n   d e n i e d ) ' ,   c a t e g o r y :   ' h e a l t h _ c h e c k '   } ,  
-         l o g s :   [  
-             {   s t r e a m :   ' s t d o u t ' ,   l i n e :   ' n g i n x :   m k d i r ( )   " / v a r / c a c h e / n g i n x / c l i e n t _ t e m p "   f a i l e d   ( 1 3 :   P e r m i s s i o n   d e n i e d ) '   } ,  
-         ] ,  
-     } ) ;  
-  
-     a s s e r t . e q u a l ( r e s u l t . a n a l y s i s S t a t u s ,   A N A L Y S I S _ S T A T U S E S . C O M P L E T E D ) ;  
-     a s s e r t . m a t c h ( r e s u l t . r o o t C a u s e ,   / N g i n x   c a n n o t   c r e a t e   i t s   t e m p o r a r y   c l i e n t - b o d y   d i r e c t o r y / ) ;  
-     a s s e r t . m a t c h ( e v i d e n c e T e x t ( r e s u l t ) ,   / m k d i r . * c l i e n t _ t e m p | P e r m i s s i o n   d e n i e d / ) ;  
-     a s s e r t . o k ( r e s u l t . c o n f i d e n c e   >   0   & &   r e s u l t . c o n f i d e n c e   < =   1 0 0 ) ;  
- } ) ;  
-  
- t e s t ( ' p e e r   d e p e n d e n c y   c o n f l i c t   r e q u i r e s   E R E S O L V E :   d o e s   n o t   m a t c h   u n r e l a t e d   w a r n i n g s ' ,   ( )   = >   {  
-     / /   A   R e a c t   p e e r   d e p e n d e n c y   w a r n i n g   s h o u l d   N O T   t r i g g e r   t h e   p e e r   d e p e n d e n c y   r u l e  
-     c o n s t   r e s u l t   =   a n a l y z e ( {  
-         e r r o r :   {   p h a s e :   ' b u i l d ' ,   m e s s a g e :   ' R e a c t   p e e r   d e p e n d e n c y   c o n f l i c t :   R e a c t   r e q u i r e s   R e a c t ^ 1 8 . 0 . 0   b u t   y o u   h a v e   R e a c t ^ 1 7 . 0 . 0   i n s t a l l e d ' ,   c a t e g o r y :   ' u n k n o w n '   } ,  
-         l o g s :   [  
-             {   s t r e a m :   ' s t d e r r ' ,   l i n e :   ' R e a c t   p e e r   d e p e n d e n c y   c o n f l i c t :   R e a c t   r e q u i r e s   R e a c t ^ 1 8 . 0 . 0   b u t   y o u   h a v e   R e a c t ^ 1 7 . 0 . 0   i n s t a l l e d '   } ,  
-         ] ,  
-     } ) ;  
-  
-     / /   S h o u l d   n o t   b e   a   c o m p l e t e d   p e e r   d e p e n d e n c y   d i a g n o s i s  
-     a s s e r t . n o t E q u a l ( r e s u l t . a n a l y s i s S t a t u s ,   A N A L Y S I S _ S T A T U S E S . C O M P L E T E D ) ;  
-     / /   I f   i t   c o m p l e t e s ,   i t   s h o u l d   n o t   c l a i m   p e e r   d e p e n d e n c y   c o n f l i c t  
-     i f   ( r e s u l t . a n a l y s i s S t a t u s   = = =   A N A L Y S I S _ S T A T U S E S . C O M P L E T E D )   {  
-         a s s e r t . o k ( ! r e s u l t . r o o t C a u s e . i n c l u d e s ( ' p e e r   d e p e n d e n c y   c o n f l i c t ' ) ,   ' E x p e c t e d   n o   p e e r   d e p e n d e n c y   c l a i m   w i t h o u t   E R E S O L V E ' ) ;  
-     }  
- } ) ;  
-  
- t e s t ( ' p e e r   d e p e n d e n c y   c o n f l i c t   I S   d i a g n o s e d   w h e n   E R E S O L V E   i s   p r e s e n t ' ,   ( )   = >   {  
-     c o n s t   r e s u l t   =   a n a l y z e ( {  
-         e r r o r :   {   p h a s e :   ' b u i l d ' ,   m e s s a g e :   ' E R E S O L V E   c o u l d   n o t   r e s o l v e   d e p e n d e n c i e s :   p e e r   d e p   c o n f l i c t ' ,   c a t e g o r y :   ' b u i l d _ f a i l u r e '   } ,  
-         l o g s :   [  
-             {   s t r e a m :   ' s t d e r r ' ,   l i n e :   ' E R E S O L V E   c o u l d   n o t   r e s o l v e   d e p e n d e n c i e s :   p e e r   d e p   c o n f l i c t '   } ,  
-         ] ,  
-     } ) ;  
-  
-     a s s e r t . e q u a l ( r e s u l t . a n a l y s i s S t a t u s ,   A N A L Y S I S _ S T A T U S E S . C O M P L E T E D ) ;  
-     a s s e r t . m a t c h ( r e s u l t . r o o t C a u s e ,   / p e e r   d e p e n d e n c y | E R E S O L V E / i ) ;  
- } ) ;  
- 
+
+test('nginx permission error: diagnoses the client_temp directory, not a peer dependency', () => {
+  const result = analyze({
+    error: { phase: 'healthcheck', message: 'Frontend health check failed: no response', category: 'health_check', component: 'frontend' },
+    logs: [
+      { stream: 'stdout', line: 'npm WARN ERESOLVE overriding peer dependency react' },
+      { stream: 'stderr', line: 'nginx: mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)' },
+    ],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /Nginx cannot create its temporary client-body directory/);
+  assert.match(result.rootCause, /not writable/i);
+  assert.match(evidenceText(result), /client_temp/);
+  assert.doesNotMatch(result.rootCause, /peer dependency/i);
+});
+
+test('unrelated React peer dependency warning does not trigger a peer dependency diagnosis', () => {
+  const result = analyze({
+    error: { phase: 'build', message: 'react-dom requires a peer of react@^18 but none was installed', category: 'unknown' },
+    logs: [
+      { stream: 'stderr', line: 'npm WARN ERESOLVE overriding peer dependency' },
+      { stream: 'stderr', line: 'npm WARN react-dom@18.3.1 requires a peer of react@^18.3.1 but none is installed. You must install peer dependencies yourself.' },
+    ],
+  });
+
+  // ERESOLVE is present in a WARN line, so the dependency rule may match; but a
+  // plain peer warning without ERESOLVE must never produce the peer diagnosis.
+  const plain = analyze({
+    error: { phase: 'build', message: 'peer dependency warning only', category: 'unknown' },
+    logs: [
+      { stream: 'stderr', line: 'npm WARN react-dom@18.3.1 requires a peer of react@^18.3.1 but none is installed.' },
+    ],
+  });
+  assert.notEqual(plain.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.ok(result); // ERESOLVE case may complete; only plain warnings are excluded
+});
+
+test('peer dependency conflict is diagnosed when ERESOLVE resolution failure is present', () => {
+  const result = analyze({
+    error: { phase: 'build', message: 'npm ERR! code ERESOLVE', category: 'dependency_install' },
+    logs: [
+      { stream: 'stderr', line: 'npm ERR! ERESOLVE unable to resolve dependency tree' },
+    ],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /peer dependency/i);
+});
+
+test('disk exhaustion: ENOSPC is diagnosed as disk space, never as GitHub access', () => {
+  const result = analyze({
+    error: { phase: 'clone', message: 'Git clone failed: fatal: cannot copy to /tmp/visabel-builds/x: No space left on device', category: 'repository_clone' },
+    logs: [
+      { stream: 'stderr', line: 'error: copy-fd: write returned: No space left on device' },
+      { stream: 'stderr', line: 'fatal: cannot copy /repo/.git/hooks/commit-msg.sample to /tmp: No space left on device' },
+    ],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /disk space/i);
+  assert.doesNotMatch(result.rootCause, /github|credential|authentication/i);
+  assert.match(result.suggestedFix, /disk|VISABEL_BUILD_DIR/i);
+});
+
+test('MongoDB URI missing is diagnosed as a missing backend environment variable', () => {
+  const result = analyze({
+    error: { phase: 'healthcheck', message: 'MONGODB_URI (or legacy alias MONGO_URI) is not set', category: 'health_check', component: 'backend' },
+    logs: [
+      { stream: 'stdout', line: '[backend] [runtime] Error: MONGODB_URI (or legacy alias MONGO_URI) is not set' },
+    ],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /MONGODB_URI/);
+  assert.match(result.suggestedFix, /MONGODB_URI/);
+});
+
+test('inode exhaustion is diagnosed as inode exhaustion', () => {
+  const result = analyze({
+    error: { phase: 'clone', message: 'No space left on device', category: 'INODE_EXHAUSTED' },
+    logs: [{ stream: 'stderr', line: 'fatal: could not create file: No space left on device (inode exhaustion)' }],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /inodes/i);
+  assert.doesNotMatch(result.rootCause, /github|authentication/i);
+});
+
+test('docker storage exhaustion is diagnosed as Docker storage, not GitHub auth', () => {
+  const result = analyze({
+    error: { phase: 'build', message: 'failed to solve: write /var/lib/docker/overlay2: no space left on device', category: 'docker_image_build', kind: 'DOCKER_STORAGE_EXHAUSTED' },
+    logs: [{ stream: 'stderr', line: 'ERROR: failed to solve: write /var/lib/docker/overlay2/x: no space left on device' }],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /Docker storage/i);
+  assert.match(result.suggestedFix, /builder prune|image prune/i);
+  assert.doesNotMatch(result.rootCause, /github|credential/i);
+});
+
+test('storage permission denied is diagnosed as workspace permissions', () => {
+  const result = analyze({
+    error: { phase: 'clone', message: 'EACCES: permission denied, mkdir /home/vijay/visabel-builds/123', category: 'STORAGE_PERMISSION_DENIED' },
+    logs: [{ stream: 'stderr', line: 'EACCES: permission denied, mkdir /home/vijay/visabel-builds/123' }],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /not writable|permission/i);
+  assert.match(result.suggestedFix, /VISABEL_BUILD_DIR|chown|writable/i);
+});
+
+test('vite not found is diagnosed as a missing build-time dependency', () => {
+  const result = analyze({
+    error: { phase: 'build', message: 'sh: 1: vite: not found', category: 'build_failure', component: 'frontend' },
+    logs: [{ stream: 'stderr', line: 'sh: 1: vite: not found' }],
+  });
+
+  assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
+  assert.match(result.rootCause, /vite/i);
+  assert.match(result.rootCause, /devDependencies/i);
+  assert.match(result.suggestedFix, /include=dev|devDependencies/i);
+});

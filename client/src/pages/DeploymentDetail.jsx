@@ -12,6 +12,16 @@ import { useToast } from '../context/ToastContext';
 
 const ACTIVE = new Set(['queued', 'building', 'deploying']);
 
+function formatBytes(value) {
+  const bytes = Number(value);
+  if (!Number.isFinite(bytes) || bytes < 0) return '—';
+  const units = ['B', 'KB', 'MB', 'GB', 'TB'];
+  let n = bytes;
+  let i = 0;
+  while (n >= 1024 && i < units.length - 1) { n /= 1024; i += 1; }
+  return `${n >= 10 || i === 0 ? Math.round(n) : n.toFixed(1)} ${units[i]}`;
+}
+
 function Meta({ label, value, mono }) {
   return (<><dt>{label}</dt><dd className={mono ? 'mono' : ''}>{value ?? 'ΓÇö'}</dd></>);
 }
@@ -55,6 +65,7 @@ export function DeploymentDetail() {
   const deployment = data?.deployment || null;
   const job = data?.job || null;
   const workerStatus = data?.workerStatus || null;
+  const workerStorage = (workerStatus && workerStatus.workers && workerStatus.workers[0] && workerStatus.workers[0].storage) || null;
 
   const runAction = async (fn, message) => {
     setBusy(true);
@@ -75,6 +86,24 @@ export function DeploymentDetail() {
 
   const isActive = ACTIVE.has(deployment.status);
   const simulated = deployment.simulated;
+  const components = deployment.components && typeof deployment.components === 'object' ? deployment.components : {};
+  const frontendComponent = components.frontend || null;
+  const backendComponent = components.backend || null;
+  const localUrl = (frontendComponent && frontendComponent.localUrl) || (backendComponent && backendComponent.localUrl) || null;
+  const publicUrl = deployment.url && String(deployment.url).startsWith('https://') && (frontendComponent?.publicVerified ?? backendComponent?.publicVerified ?? true)
+    ? deployment.url
+    : null;
+  const publicUrlProvisioningError = frontendComponent?.publicUrlError || backendComponent?.publicUrlError || null;
+
+  const copyDeploymentUrl = async () => {
+    if (!deployment.url) return;
+    try {
+      await navigator.clipboard.writeText(deployment.url);
+      success('Deployment URL copied.');
+    } catch (err) {
+      toastError(err.message || 'Could not copy deployment URL.');
+    }
+  };
 
   return (
     <div className="stack" style={{ gap: 20 }}>
@@ -90,7 +119,10 @@ export function DeploymentDetail() {
         </div>
         <div className="row wrap">
           {deployment.status === 'ready' && deployment.url ? (
-            <a className="btn btn-secondary btn-sm" href={deployment.url} target="_blank" rel="noreferrer">Open site</a>
+            <a className="btn btn-secondary btn-sm" href={deployment.url} target="_blank" rel="noreferrer">Open deployment</a>
+          ) : null}
+          {deployment.status === 'ready' && deployment.url ? (
+            <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={copyDeploymentUrl}>Copy URL</button>
           ) : null}
           {isActive ? (
             <button type="button" className="btn btn-danger-outline btn-sm" disabled={busy}
@@ -131,6 +163,15 @@ export function DeploymentDetail() {
         </div>
       ) : null}
 
+      {deployment.status === 'ready' && publicUrlProvisioningError ? (
+        <div className="alert alert-error" role="alert">
+          <div>
+            <strong>Public URL provisioning failed.</strong>
+            <div>{publicUrlProvisioningError}</div>
+          </div>
+        </div>
+      ) : null}
+
       {deployment.status === 'failed' && deployment.error ? (
         <div className="alert alert-error" role="alert">
           <div>
@@ -145,7 +186,7 @@ export function DeploymentDetail() {
       ) : null}
 
       {deployment.status === 'failed' && deployment.rootCauseAnalysis ? (
-        <RootCausePanel analysis={deployment.rootCauseAnalysis} />
+        <RootCausePanel analysis={deployment.rootCauseAnalysis} error={deployment.error} />
       ) : null}
 
       <div className="detail-grid">
@@ -171,6 +212,26 @@ export function DeploymentDetail() {
             <DeploymentTimeline deployment={deployment} />
           </div>
 
+          {(frontendComponent || backendComponent) ? (
+            <div className="card">
+              <div className="card-head"><h3>Services</h3></div>
+              <dl className="kv">
+                {frontendComponent ? (
+                  <>
+                    <Meta label="Frontend" value={StatusLabel(frontendComponent.status === 'ready' ? 'ready' : frontendComponent.status === 'failed' ? 'failed' : 'building')} />
+                    {frontendComponent.healthCheck ? <Meta label="Frontend health" value={`${frontendComponent.healthCheck.status || 'checked'}${frontendComponent.healthCheck.code ? ` (HTTP ${frontendComponent.healthCheck.code})` : ''}`} /> : null}
+                  </>
+                ) : null}
+                {backendComponent ? (
+                  <>
+                    <Meta label="Backend" value={StatusLabel(backendComponent.status === 'ready' ? 'ready' : backendComponent.status === 'failed' ? 'failed' : 'building')} />
+                    {backendComponent.healthCheck ? <Meta label="Backend health" value={`${backendComponent.healthCheck.status || 'checked'}${backendComponent.healthCheck.code ? ` (HTTP ${backendComponent.healthCheck.code})` : ''}`} /> : null}
+                  </>
+                ) : null}
+              </dl>
+            </div>
+          ) : null}
+
           <div className="card">
             <div className="card-head"><h3>Details</h3></div>
             <dl className="kv">
@@ -187,12 +248,38 @@ export function DeploymentDetail() {
               {deployment.finishedAt ? <Meta label="Finished" value={formatDateTime(deployment.finishedAt)} /> : null}
               {deployment.startedAt ? <Meta label="Duration" value={durationBetween(deployment.startedAt, deployment.finishedAt)} /> : null}
               {deployment.healthCheck ? <Meta label="Health check" value={`${deployment.healthCheck.status}${deployment.healthCheck.code ? ` (HTTP ${deployment.healthCheck.code})` : ''}`} /> : null}
+              {localUrl ? (
+                <Meta label="Local URL" value={<a href={localUrl} target="_blank" rel="noreferrer" className="mono">{localUrl}</a>} />
+              ) : null}
               {deployment.url ? (
-                <Meta label="URL" value={<a href={deployment.url} target="_blank" rel="noreferrer" className="mono">{deployment.url}</a>} />
+                <Meta label="Deployment URL" value={<a href={deployment.url} target="_blank" rel="noreferrer" className="mono">{deployment.url}</a>} />
+              ) : null}
+              {publicUrl ? (
+                <Meta label="Public HTTPS URL" value={<a href={publicUrl} target="_blank" rel="noreferrer" className="mono">{publicUrl}</a>} />
               ) : null}
               {job ? <Meta label="Job attempts" value={`${job.attempts} / ${job.maxAttempts}`} /> : null}
             </dl>
           </div>
+
+          {workerStorage && workerStorage.filesystem ? (
+            <div className="card">
+              <div className="card-head"><h3>Worker storage</h3></div>
+              <dl className="kv">
+                <Meta label="Build root" value={workerStorage.buildRoot} mono />
+                <Meta label="Available" value={formatBytes(workerStorage.filesystem.available)} />
+                <Meta label="Used" value={`${workerStorage.filesystem.percentUsed}% of ${formatBytes(workerStorage.filesystem.total)}`} />
+                {workerStorage.filesystem.inodes ? <Meta label="Inodes used" value={`${workerStorage.filesystem.inodes.percentUsed}%`} /> : null}
+                <Meta label="Active workspaces" value={workerStorage.activeWorkspaces} />
+                {workerStorage.lastCleanupAt ? <Meta label="Last cleanup" value={formatDateTime(workerStorage.lastCleanupAt)} /> : null}
+                <Meta label="Checked" value={formatDateTime(workerStorage.checkedAt)} />
+              </dl>
+              {Number(workerStorage.filesystem.available) < 1024 * 1024 * 1024 ? (
+                <div className="alert alert-error" style={{ margin: '0 20px 16px' }}>
+                  <div>Less than 1 GB free on the worker build filesystem. New deployments may be paused until space is reclaimed.</div>
+                </div>
+              ) : null}
+            </div>
+          ) : null}
         </div>
       </div>
 

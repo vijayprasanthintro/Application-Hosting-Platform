@@ -6,6 +6,7 @@ const config = require('../config');
 const { runProcess } = require('../services/process');
 const { cloneRepository, detectPackageManager, detectFrontendOutput } = require('../services/gitSource');
 const { healthCheck } = require('../services/healthCheck');
+const storage = require('../services/storage');
 const tunnel = require('../services/tunnel');
 
 const MEMORY_LIMIT = process.env.DOCKER_MEMORY_LIMIT || '512m';
@@ -102,6 +103,10 @@ function frontendDockerfile(contextDir) {
   const lines = [
     `FROM ${NGINX_IMAGE}`,
     'RUN rm -rf /etc/nginx/conf.d/default.conf',
+    // Pre-create nginx temp dirs owned by the nginx user so that, even if a
+    // tmpfs is not mounted over them, the unprivileged process can write.
+    'RUN mkdir -p /var/cache/nginx/client_temp /var/cache/nginx/proxy_temp /var/cache/nginx/fastcgi_temp /var/cache/nginx/uwsgi_temp /var/cache/nginx/scgi_temp \\',
+    '    && chown -R 101:101 /var/cache/nginx /var/run /var/log/nginx',
     'COPY nginx.conf /etc/nginx/conf.d/default.conf',
     'COPY __visabel_dist /usr/share/nginx/html',
     'EXPOSE 80',
@@ -120,7 +125,8 @@ function backendDockerfile(contextDir, { backend, workspaceRoot }) {
   lines.push('WORKDIR /app');
   lines.push('COPY . .');
   if (installWorkdir !== '/app') lines.push(`WORKDIR ${installWorkdir}`);
-  lines.push(`RUN ${backend.installCommand || 'npm install'}`);
+  lines.push('RUN test -f package.json || (echo "VISABEL: no package.json in $PWD - check the backend root directory / Docker build context" && exit 1)');
+  lines.push(`RUN ${withBuildDevDeps(backend.installCommand || 'npm install')}`);
   if (ws && ws !== '.' && root !== '.' && root !== ws) lines.push(`WORKDIR /app/${root}`);
   else if (root !== '.') lines.push(`WORKDIR /app/${root}`);
   if (backend.buildCommand) lines.push(`RUN ${backend.buildCommand}`);
@@ -198,20 +204,61 @@ function streamLogger(log) {
   return () => {};
 }
 
+function listPackageJsonDirs(repoDir, maxDepth = 3) {
+  const found = [];
+  const walk = (dir, depth) => {
+    if (depth > maxDepth || found.length >= 30) return;
+    let entries = [];
+    try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
+    if (entries.some((e) => e.isFile() && e.name === 'package.json')) {
+      found.push(path.relative(repoDir, dir).split(path.sep).join('/'));
+    }
+    for (const entry of entries) {
+      if (!entry.isDirectory()) continue;
+      if (['node_modules', '.git', 'dist', 'build', '.next', 'coverage'].includes(entry.name)) continue;
+      walk(path.join(dir, entry.name), depth + 1);
+    }
+  };
+  walk(repoDir, 0);
+  return found;
+}
+
+function manifestError(dir, label, repoDir) {
+  const candidates = listPackageJsonDirs(repoDir);
+  const hint = candidates.length
+    ? ` Detected package.json in: ${candidates.map((c) => (c ? `/${c}` : '(repository root)')).join(', ')}. Select the correct ${label} root directory in the project configuration.`
+    : ' No package.json was found anywhere in the repository - check the repository URL/branch or commit a package.json.';
+  return Object.assign(
+    new Error(`The ${label} directory '${dir}' does not contain a package.json.${hint}`),
+    { phase: 'config', component: label }
+  );
+}
+
+function assertManifest(dir, label, repoDir) {
+  if (!fs.existsSync(path.join(dir, 'package.json'))) throw manifestError(dir, label, repoDir);
+}
+
+// Build-time tools (vite, tsc, react-scripts, ...) live in devDependencies. A
+// project NODE_ENV=production would make npm silently omit them and the build
+// would fail with "vite: not found". Force dev dependencies for build installs
+// unless the user explicitly configured omission.
+function withBuildDevDeps(command) {
+  return String(command || '').split('||').map((part) => {
+    const segment = part.trim();
+    if (!/^npm\s+(ci|install|i)\b/.test(segment)) return segment;
+    if (/--include=dev|--production\b|--omit=dev|--only=prod/.test(segment)) return segment;
+    return `${segment} --include=dev`;
+  }).join(' || ');
+}
+
 function assertComponentRoot(repoDir, component, label) {
   const rootDir = component.rootDir || '';
-  if (!rootDir) return repoDir;
-  const resolved = path.join(repoDir, rootDir);
+  const resolved = rootDir ? path.join(repoDir, rootDir) : repoDir;
   if (!resolved.startsWith(repoDir)) {
     throw Object.assign(new Error(`The ${label} root directory escapes the repository.`), { phase: 'config', component: label });
   }
   const needsPackageJson = Boolean(component.installCommand || component.buildCommand || component.startCommand);
-  if (needsPackageJson && !fs.existsSync(path.join(resolved, 'package.json'))) {
-    throw Object.assign(
-      new Error(`The selected ${label} root directory '${rootDir}' does not contain a package.json file.`),
-      { phase: 'config', component: label }
-    );
-  }
+  if (needsPackageJson) assertManifest(resolved, label, repoDir);
   return resolved;
 }
 
@@ -224,16 +271,23 @@ async function buildFrontend({ repoDir, contextDir, component, workspaceRoot, en
   // unless the user configured their own API URL variable.
   const effectiveEnv = apiUpstream ? withFrontendApiEnv(envMap) : envMap;
 
-  const installCmd = component.installCommand || pm.install;
-  const buildCmd = component.buildCommand || (component.installCommand ? '' : `${pm.run} build`);
-  log.system(`Installing dependencies in ${workspaceRoot && workspaceRoot !== '.' ? workspaceRoot : (component.rootDir || '.')} (${installCmd}).`);
-  await runProcess('sh', ['-c', installCmd], {
-    cwd: installDir,
-    env: effectiveEnv,
-    onStdout: log.stdout,
-    onStderr: log.stderr,
-    timeoutMs: 20 * 60 * 1000,
-  });
+  const hasPackageJson = fs.existsSync(path.join(buildDir, 'package.json'));
+  const installCmd = component.installCommand || (hasPackageJson ? pm.install : '');
+  const buildCmd = component.buildCommand || (hasPackageJson && !component.installCommand ? `${pm.run} build` : '');
+  // Verify the manifest before running a package manager in the wrong folder.
+  if (installCmd && /\b(?:npm|pnpm|yarn|bun)\s+(?:install|ci|i)\b/.test(installCmd)) assertManifest(installDir, 'frontend install', repoDir);
+  if (buildCmd && /^(?:npm\s+run|yarn\s|pnpm\s+(?:run\s+)?)\S+/.test(buildCmd)) assertManifest(buildDir, 'frontend build', repoDir);
+  if (installCmd) {
+    const installWithDevDeps = withBuildDevDeps(installCmd);
+    log.system(`Installing dependencies in ${workspaceRoot && workspaceRoot !== '.' ? workspaceRoot : (component.rootDir || '.')} (${installWithDevDeps}).`);
+    await runProcess('sh', ['-c', installWithDevDeps], {
+      cwd: installDir,
+      env: effectiveEnv,
+      onStdout: log.stdout,
+      onStderr: log.stderr,
+      timeoutMs: 20 * 60 * 1000,
+    });
+  }
   if (buildCmd) {
     log.system(`Running frontend build in ${component.rootDir || '.'} (${buildCmd}).`);
     await runProcess('sh', ['-c', buildCmd], {
@@ -257,7 +311,22 @@ async function buildFrontend({ repoDir, contextDir, component, workspaceRoot, en
 
   const staged = path.join(contextDir, '__visabel_dist');
   await fs.promises.rm(staged, { recursive: true, force: true });
-  await fs.promises.cp(distSource, staged, { recursive: true });
+  const sourceRoot = path.resolve(distSource);
+  const buildRoot = path.resolve(buildDir);
+  await fs.promises.cp(distSource, staged, {
+    recursive: true,
+    filter(source) {
+      if (path.resolve(source) === path.resolve(staged)) return false;
+      const rel = path.relative(sourceRoot, source);
+      if (!rel) return true;
+      const parts = rel.split(path.sep);
+      const base = parts[parts.length - 1];
+      if (parts.includes('.git') || parts.includes('node_modules') || parts.includes('__visabel_dist')) return false;
+      if (base === '.env' || base.startsWith('.env.')) return false;
+      if (sourceRoot === buildRoot && ['Dockerfile', '.dockerignore', 'nginx.conf'].includes(base) && parts.length === 1) return false;
+      return true;
+    },
+  });
   writeNginxConf(contextDir, { spaFallback: component.spaFallback !== false, apiUpstream });
   frontendDockerfile(contextDir);
   return { outputDir };
@@ -272,8 +341,12 @@ async function buildBackendImage({ repoDir, contextDir, component, workspaceRoot
   const installCmd = component.installCommand || pm.install;
   const buildCmd = component.buildCommand;
 
-  log.system(`Installing backend dependencies in ${hasWorkspace ? workspaceRoot : (component.rootDir || '.')} (${installCmd}).`);
-  await runProcess('sh', ['-c', installCmd], {
+  if (/\b(?:npm|pnpm|yarn|bun)\s+(?:install|ci|i)\b/.test(installCmd)) assertManifest(installDir, 'backend install', repoDir);
+  if (buildCmd && /^(?:npm\s+run|yarn\s|pnpm\s+(?:run\s+)?)\S+/.test(buildCmd)) assertManifest(componentDir, 'backend build', repoDir);
+
+  const installWithDevDeps = withBuildDevDeps(installCmd);
+  log.system(`Installing backend dependencies in ${hasWorkspace ? workspaceRoot : (component.rootDir || '.')} (${installWithDevDeps}).`);
+  await runProcess('sh', ['-c', installWithDevDeps], {
     cwd: installDir,
     env: envMap,
     onStdout: log.stdout,
@@ -314,7 +387,18 @@ async function dockerRun({ imageName, containerName, envMap, portMappings, readO
   for (const [key, value] of Object.entries(envMap)) args.push('-e', `${key}=${value}`);
   for (const mapping of portMappings) args.push('-p', mapping);
   if (readOnlyNginx) {
-    args.push('--user', '101:101', '--read-only', '--tmpfs', '/var/cache/nginx', '--tmpfs', '/var/run', '--tmpfs', '/tmp');
+    // The container is read-only and runs as the nginx user (101). Docker's
+    // tmpfs mounts are root-owned by default, so nginx could not create its
+    // client_temp dirs ("mkdir() /var/cache/nginx/client_temp failed (13:
+    // Permission denied)"). Mount them world-writable (sticky) inside the
+    // isolated, no-new-privileges container instead of disabling the read-only
+    // mode or running nginx as root.
+    args.push(
+      '--user', '101:101', '--read-only',
+      '--tmpfs', '/var/cache/nginx:rw,exec,mode=1777',
+      '--tmpfs', '/var/run:rw,exec,mode=1777',
+      '--tmpfs', '/tmp:rw,exec,mode=1777'
+    );
   }
   args.push(imageName);
   await runProcess('docker', args, { timeoutMs: 60000 });
@@ -335,21 +419,37 @@ async function dockerNetworkRm(name) {
   try { await runProcess('docker', ['network', 'rm', name], { timeoutMs: 30000 }); } catch { /* best-effort */ }
 }
 
-async function exposeComponent(localUrl, localPort, onLog) {
-  // Prefer a Cloudflare quick tunnel so the deployment gets a stable public
-  // HTTPS URL that works from any network. Falls back to the local URL.
+async function exposeComponent(localUrl, localPort, onLog, { verifyPath = '/' } = {}) {
+  // Prefer a Cloudflare quick tunnel so the deployment gets a public HTTPS URL
+  // reachable from outside the worker's network.
+  const publicHost = config.publicHost && config.publicHost !== 'localhost' ? config.publicHost : '127.0.0.1';
+  const localFallback = { url: `http://${publicHost}:${localPort}`, tunnelPid: null, localUrl, publicUrl: null, publicVerified: false, publicUrlError: null };
   if (tunnel.tunnelEnabled()) {
+    const tunnelLines = [];
+    const tunnelLog = (stream, line) => { tunnelLines.push(String(line || '')); onLog(stream, line); };
     try {
-      const t = await tunnel.startTunnel(localPort, { onLog });
+      const t = await tunnel.startTunnel(localPort, { onLog: tunnelLog });
       if (t && t.url) {
-        return { url: t.url, tunnelPid: t.pid, localUrl };
+        const publicCheck = await healthCheck(`${t.url}${verifyPath === '/' ? '' : verifyPath}`, { attempts: 6, delayMs: 2000 }).catch(() => ({ ok: false }));
+        if (!publicCheck.ok) {
+          const reason = `Public URL ${t.url} was not reachable from the worker${publicCheck.error ? `: ${publicCheck.error}` : ''}. Using local URL; tunnel process remains active for debugging.`;
+          onLog('system', `[tunnel] ${reason}`);
+          return { ...localFallback, tunnelPid: t.pid, publicUrl: t.url, publicVerified: false, publicUrlError: reason };
+        }
+        onLog('system', `[tunnel] Public URL verified: ${t.url}`);
+        return { url: t.url, tunnelPid: t.pid, localUrl, publicUrl: t.url, publicVerified: true, publicUrlError: null };
       }
+      const reason = tunnelLines.find((line) => /binary was not found|could not be found|not found/i.test(line))
+        || tunnelLines[tunnelLines.length - 1]
+        || 'Cloudflare tunnel did not provide a public URL. Review tunnel logs.';
+      return { ...localFallback, publicUrlError: reason };
     } catch (err) {
-      onLog('system', `Tunnel unavailable (${err.message}). Using local URL.`);
+      const reason = err.message || String(err);
+      onLog('system', `Tunnel unavailable (${reason}). Using local URL.`);
+      return { ...localFallback, publicUrlError: `Cloudflare tunnel unavailable: ${reason}` };
     }
   }
-  const publicHost = config.publicHost && config.publicHost !== 'localhost' ? config.publicHost : '127.0.0.1';
-  return { url: `http://${publicHost}:${localPort}`, tunnelPid: null, localUrl };
+  return localFallback;
 }
 
 async function deploy({ payload, onLog, onStatus, checkCancelled }) {
@@ -365,28 +465,63 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
   if (!frontend && !backend) {
     throw Object.assign(new Error('Project has no frontend or backend component configured.'), { phase: 'config' });
   }
+  // Two jobs must never share one workspace directory.
+  if (storage.isActive(contextRoot)) {
+    throw Object.assign(
+      new Error(`Deployment workspace ${contextRoot} is already in use by another running job. Refusing to run this deployment twice.`),
+      { phase: 'config' }
+    );
+  }
+  storage.markActive(contextRoot);
+  let released = false;
+  const releaseWorkspace = () => {
+    if (released) return;
+    released = true;
+    storage.markInactive(contextRoot);
+  };
   const isFullStack = Boolean(frontend && backend);
   const bePort = backend ? (backend.port || 3000) : null;
   const beContainerName = backend ? sanitizeTag(`visabel-${deploymentId}-be`) : null;
   // nginx proxies /api/* to this address inside the shared deployment network.
   const apiUpstream = backend ? `http://${beContainerName}:${bePort}` : null;
-  const networkName = isFullStack ? sanitizeTag(`visabel-${deploymentId}-net`) : null;
+  let networkName = isFullStack ? sanitizeTag(`visabel-${deploymentId}-net`) : null;
 
   onLog('system', `Worker ${config.workerId} (docker executor v${config.version}) on ${os.hostname()} starting build.`);
+  onLog('system', `Build root: ${config.buildRoot}${config.buildRootWarning ? ` (WARNING: ${config.buildRootWarning})` : ''}`);
   onLog('system', `Components: ${[frontend && 'frontend', backend && 'backend'].filter(Boolean).join(' + ')}${workspaceRoot ? ` · workspace root: ${workspaceRoot}` : ''}`);
 
-  const { commit } = await cloneRepository({
-    repoUrl: payload.source.repoUrl,
-    branch: payload.source.branch,
-    token: payload.source.githubToken,
-    destDir: repoDir,
-    onLog,
-  });
-  if (await checkCancelled()) throw new CancelledError();
+  try {
+    await storage.ensureSpace({
+      dir: config.buildRoot,
+      requiredBytes: storage.estimateBuildSize({ frontend, backend }),
+      minFreeBytes: Number(process.env.WORKER_MIN_FREE_DISK_BYTES || 1024 * 1024 * 1024),
+      retentionDays: Number(process.env.WORKER_WORKSPACE_RETENTION_DAYS || 7),
+      onLog,
+      allowDockerCleanup: String(process.env.WORKER_AUTO_DOCKER_CLEANUP || 'true').toLowerCase() !== 'false',
+    });
+  } catch (err) {
+    releaseWorkspace();
+    throw err;
+  }
 
-  // Validate component roots before any build work begins.
-  if (frontend) assertComponentRoot(repoDir, frontend, 'frontend');
-  if (backend) assertComponentRoot(repoDir, backend, 'backend');
+  let commit = null;
+  try {
+    ({ commit } = await cloneRepository({
+      repoUrl: payload.source.repoUrl,
+      branch: payload.source.branch,
+      token: payload.source.githubToken,
+      destDir: repoDir,
+      onLog,
+    }));
+    if (await checkCancelled()) throw new CancelledError();
+
+    // Validate component roots before any build work begins.
+    if (frontend) assertComponentRoot(repoDir, frontend, 'frontend');
+    if (backend) assertComponentRoot(repoDir, backend, 'backend');
+  } catch (err) {
+    releaseWorkspace();
+    throw err;
+  }
 
   const components = {};
   const startedContainers = [];
@@ -426,9 +561,7 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
 
     // Full-stack: both containers share a per-deployment bridge network so the
     // frontend nginx can reach the backend as http://<be-container>:<port>.
-    let networkName = null;
-    if (isFullStack) {
-      networkName = sanitizeTag(`visabel-${deploymentId}-net`);
+    if (isFullStack && networkName) {
       if (!(await dockerNetworkCreate(networkName, onLog))) networkName = null;
     }
     const runNetwork = networkName;
@@ -475,6 +608,9 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
         components.frontend.url = exposed.url;
         components.frontend.localUrl = exposed.localUrl;
         components.frontend.tunnelPid = exposed.tunnelPid;
+        components.frontend.publicUrl = exposed.publicUrl || null;
+        components.frontend.publicVerified = Boolean(exposed.publicVerified);
+        components.frontend.publicUrlError = exposed.publicUrlError || null;
         onLog('system', `[frontend] Ready at ${exposed.url} (health check ${result.code}${exposed.tunnelPid ? ', via Cloudflare tunnel' : ''}).`);
       }
 
@@ -521,10 +657,13 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
           components.backend.localUrl = localUrl;
           onLog('system', `[backend] Ready internally on ${localUrl}; API will be reachable at the frontend origin under /api${checkPath === '/' ? '' : checkPath}.`);
         } else {
-          const exposed = await exposeComponent(localUrl, hostPort, onLog);
+          const exposed = await exposeComponent(localUrl, hostPort, onLog, { verifyPath: checkPath });
           components.backend.url = exposed.url;
           components.backend.localUrl = exposed.localUrl;
           components.backend.tunnelPid = exposed.tunnelPid;
+          components.backend.publicUrl = exposed.publicUrl || null;
+          components.backend.publicVerified = Boolean(exposed.publicVerified);
+          components.backend.publicUrlError = exposed.publicUrlError || null;
           onLog('system', `[backend] Ready at ${exposed.url}${checkPath} (health check ${result.code}${exposed.tunnelPid ? ', via Cloudflare tunnel' : ''}).`);
         }
       }
@@ -534,6 +673,9 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
     // /api/* to it. Attach it now that the frontend URL is known.
     if (isFullStack && components.backend && components.frontend && components.frontend.url) {
       components.backend.url = components.frontend.url;
+      components.backend.publicUrl = components.frontend.publicUrl || null;
+      components.backend.publicVerified = Boolean(components.frontend.publicVerified);
+      components.backend.publicUrlError = components.frontend.publicUrlError || null;
     }
 
     // Verify the frontend -> backend proxy path end-to-end when full-stack.
@@ -564,6 +706,7 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
     for (const [k, v] of Object.entries(components)) if (v) filtered[k] = v;
     err.components = filtered;
     err.startedContainers = startedContainers;
+    releaseWorkspace();
     throw err;
   }
 
@@ -577,6 +720,8 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
   const primaryRef = (components.frontend && components.frontend.containerRef)
     || (components.backend && components.backend.containerRef)
     || null;
+
+  releaseWorkspace();
 
   return {
     url,
@@ -593,6 +738,9 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
           containerRef: components.frontend.containerRef,
           port: components.frontend.port,
           tunnelPid: components.frontend.tunnelPid || null,
+          publicUrl: components.frontend.publicUrl || null,
+          publicVerified: Boolean(components.frontend.publicVerified),
+          publicUrlError: components.frontend.publicUrlError || null,
           healthCheck: components.frontend.healthCheck,
         },
       } : {}),
@@ -604,6 +752,9 @@ async function deploy({ payload, onLog, onStatus, checkCancelled }) {
           containerRef: components.backend.containerRef,
           port: components.backend.port,
           tunnelPid: components.backend.tunnelPid || null,
+          publicUrl: components.backend.publicUrl || null,
+          publicVerified: Boolean(components.backend.publicVerified),
+          publicUrlError: components.backend.publicUrlError || null,
           healthCheck: components.backend.healthCheck,
         },
       } : {}),
@@ -686,7 +837,24 @@ async function restart({ payload, onLog }) {
 }
 
 async function cleanup(deploymentId) {
-  await fs.promises.rm(path.join(config.buildRoot, String(deploymentId)), { recursive: true, force: true }).catch(() => {});
+  const dir = path.join(config.buildRoot, String(deploymentId));
+  storage.markInactive(dir);
+  await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
 }
 
-module.exports = { name: 'docker', deploy, stop, restart, cleanup, dockerBuild, componentLogger, streamLogger, CancelledError, withFrontendApiEnv, withBackendRuntimeEnv, FRONTEND_API_ENV_VARS };
+/**
+ * Remove leftover per-deployment workspaces from previous runs. Only
+ * directories older than maxAgeDays are removed and active workspaces are
+ * always skipped, so a workspace belonging to an active deployment is never
+ * touched. Docker images/containers/volumes are untouched.
+ */
+async function pruneWorkspaces(maxAgeDays = Number(process.env.WORKER_WORKSPACE_MAX_AGE_DAYS || 7)) {
+  return storage.pruneWorkspaces(config.buildRoot, { retentionDays: maxAgeDays });
+}
+
+/** Live storage snapshot for heartbeats / the dashboard. */
+async function getStorageInfo() {
+  return storage.summary(config.buildRoot);
+}
+
+module.exports = { name: 'docker', deploy, stop, restart, cleanup, pruneWorkspaces, getStorageInfo, dockerBuild, componentLogger, streamLogger, CancelledError, withFrontendApiEnv, withBackendRuntimeEnv, withBuildDevDeps, FRONTEND_API_ENV_VARS };

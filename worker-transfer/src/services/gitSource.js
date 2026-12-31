@@ -64,11 +64,17 @@ function detectPackageManager(rootDir) {
 }
 
 function detectFrontendOutput(rootDir, configured) {
-  if (configured && configured !== '.' && fs.existsSync(path.join(rootDir, configured))) return configured;
-  for (const candidate of ['dist', 'build', 'out', 'public', '.']) {
+  if (configured === '.') return '.';
+  if (configured) {
+    // Return the requested directory when it was not produced so callers can
+    // report the exact missing output instead of accidentally serving the repo.
+    return configured;
+  }
+  for (const candidate of ['dist', 'build', 'out', 'public']) {
     if (fs.existsSync(path.join(rootDir, candidate))) return candidate;
   }
-  return configured || 'dist';
+  if (fs.existsSync(path.join(rootDir, 'index.html'))) return '.';
+  return 'dist';
 }
 
 module.exports = { cloneRepository, detectPackageManager, detectFrontendOutput, assertSafeRepoUrl };

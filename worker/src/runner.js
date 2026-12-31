@@ -1,11 +1,12 @@
 const { processJob } = require('./jobs');
 
 class Runner {
-  constructor({ client, executor, pollIntervalMs = 2500, logger = console }) {
+  constructor({ client, executor, pollIntervalMs = 2500, logger = console, getStorage = null }) {
     this.client = client;
     this.executor = executor;
     this.pollIntervalMs = pollIntervalMs;
     this.logger = logger;
+    this.getStorage = getStorage;
     this.running = false;
     this.busy = false;
     this.timer = null;
@@ -13,12 +14,17 @@ class Runner {
 
   async heartbeat() {
     try {
+      let storage = null;
+      if (this.getStorage) {
+        try { storage = await this.getStorage(); } catch { storage = null; }
+      }
       await this.client.heartbeat({
         executor: this.executor.name,
         version: this.version || '0.0.0',
         host: require('os').hostname(),
         capabilities: ['deploy', 'stop', 'restart'],
         activeJobs: this.busy ? 1 : 0,
+        ...(storage ? { storage } : {}),
       });
     } catch (err) {
       this.logger.warn(`[worker] heartbeat failed: ${err.message}`);

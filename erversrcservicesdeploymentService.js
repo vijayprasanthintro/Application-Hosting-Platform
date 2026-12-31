@@ -1,0 +1,92 @@
+[1mdiff --git a/server/src/services/deploymentService.js b/server/src/services/deploymentService.js[m
+[1mindex aa35daa..d33fe8c 100644[m
+[1m--- a/server/src/services/deploymentService.js[m
+[1m+++ b/server/src/services/deploymentService.js[m
+[36m@@ -28,6 +28,7 @@[m [masync function getWorkerStatus() {[m
+     lastSeenAt: w.lastSeenAt,[m
+     activeJobs: w.activeJobs,[m
+     simulated: w.executor === 'simulator',[m
+[32m+[m[32m    storage: w.storage || null,[m
+   }));[m
+   return {[m
+     mode: online.length ? 'available' : 'unavailable',[m
+[36m@@ -38,7 +39,7 @@[m [masync function getWorkerStatus() {[m
+   };[m
+ }[m
+ [m
+[31m-async function heartbeat({ workerId, executor, version, capabilities, host, activeJobs }) {[m
+[32m+[m[32masync function heartbeat({ workerId, executor, version, capabilities, host, activeJobs, storage }) {[m
+   await Worker.findOneAndUpdate([m
+     { workerId },[m
+     {[m
+[36m@@ -49,6 +50,7 @@[m [masync function heartbeat({ workerId, executor, version, capabilities, host, acti[m
+         capabilities: Array.isArray(capabilities) ? capabilities.slice(0, 20) : [],[m
+         lastSeenAt: new Date(),[m
+         activeJobs: Number(activeJobs || 0),[m
+[32m+[m[32m        ...(storage && typeof storage === 'object' ? { storage } : {}),[m
+       },[m
+       $setOnInsert: { workerId },[m
+     },[m
+[36m@@ -287,7 +289,14 @@[m [masync function buildDeployPayload(job, deployment, project) {[m
+           githubToken = decrypted;[m
+           authDiagnostic.repositoryAccess = 'failed';[m
+           authDiagnostic.cloneAuthMethod = 'bearer_with_basic_fallback';[m
+[31m-          credentialWarning = 'The GitHub token is valid but may have no access to this repository. Check repository permissions if clone fails.';[m
+[32m+[m[32m          const reason = repoAccess.reason;[m
+[32m+[m[32m          credentialWarning = reason === 'rate_limited'[m
+[32m+[m[32m            ? 'GitHub rate limit reached, so repository access could not be verified. The clone will still be attempted.'[m
+[32m+[m[32m            : reason === 'not_found'[m
+[32m+[m[32m              ? 'GitHub reports the repository as not found or no access for this token. If it is private, grant the token access to it. The clone will still be attempted.'[m
+[32m+[m[32m              : reason === 'forbidden'[m
+[32m+[m[32m                ? 'GitHub denied repository access for this token (insufficient permissions or organization approval required). The clone may fail.'[m
+[32m+[m[32m                : 'Repository access could not be verified with this token (no access confirmed). The clone will still be attempted.';[m
+         } else {[m
+           githubToken = decrypted;[m
+           authDiagnostic.repositoryAccess = 'success';[m
+[36m@@ -393,6 +402,7 @@[m [masync function reportJobStatus({ jobId, workerId, update }) {[m
+   if (update.executor) deployment.executor = String(update.executor);[m
+   if (update.workerId) deployment.workerId = String(update.workerId);[m
+   if (update.containerRef) deployment.containerRef = String(update.containerRef);[m
+[32m+[m[32m  if (update.components !== undefined) deployment.components = update.components || null;[m
+   if (update.url !== undefined) deployment.url = update.url || null;[m
+   if (update.healthCheck) {[m
+     deployment.healthCheck = {[m
+[36m@@ -495,6 +505,38 @@[m [masync function completeJob({ jobId, workerId, status, error }) {[m
+   if (!job) throw ApiError.forbidden('Job is not claimed by this worker.');[m
+   const now = new Date();[m
+ [m
+[32m+[m[32m  // Storage exhaustion is often transient (cleanup frees space): pause and[m
+[32m+[m[32m  // retry a bounded number of times instead of failing the deployment forever.[m
+[32m+[m[32m  if (status === 'failed') {[m
+[32m+[m[32m    const subjectId = job.type === 'deploy' ? job.deploymentId : job.targetDeploymentId;[m
+[32m+[m[32m    const subject = subjectId ? await Deployment.findById(subjectId) : null;[m
+[32m+[m[32m    const storageKinds = ['DISK_SPACE_EXHAUSTED', 'DOCKER_STORAGE_EXHAUSTED', 'BUILD_WORKSPACE_FULL', 'INODE_EXHAUSTED'];[m
+[32m+[m[32m    const kind = String((subject && subject.error && subject.error.kind) || '').toUpperCase();[m
+[32m+[m[32m    const storageFailure = storageKinds.includes(kind)[m
+[32m+[m[32m      || /no space left on device|ENOSPC|not enough (?:free )?disk space|INODE_EXHAUSTED|DISK_SPACE_EXHAUSTED/i.test(String(error || ''));[m
+[32m+[m[32m    const storageRetries = Number(job.storageRetries || 0);[m
+[32m+[m[32m    if (storageFailure && storageRetries < 2) {[m
+[32m+[m[32m      const delayMs = 60000 * (storageRetries + 1);[m
+[32m+[m[32m      await Job.findByIdAndUpdate(job._id, {[m
+[32m+[m[32m        $set: {[m
+[32m+[m[32m          status: 'pending',[m
+[32m+[m[32m          claimedBy: null,[m
+[32m+[m[32m          leaseExpiresAt: null,[m
+[32m+[m[32m          nextRunAt: new Date(now.getTime() + delayMs),[m
+[32m+[m[32m          lastError: 'Paused: insufficient disk space. Retrying after storage recovery.',[m
+[32m+[m[32m        },[m
+[32m+[m[32m        $inc: { storageRetries: 1 },[m
+[32m+[m[32m      });[m
+[32m+[m[32m      if (subject) {[m
+[32m+[m[32m        subject.status = 'queued';[m
+[32m+[m[32m        subject.pendingAction = null;[m
+[32m+[m[32m        subject.executionNote = `Paused: insufficient disk space on the worker. Retrying in ${Math.round(delayMs / 1000)}s after cleanup (attempt ${storageRetries + 1}/2).`;[m
+[32m+[m[32m        await subject.save();[m
+[32m+[m[32m      }[m
+[32m+[m[32m      return { requeued: true, paused: true, retryInMs: delayMs };[m
+[32m+[m[32m    }[m
+[32m+[m[32m  }[m
+[32m+[m
+   if (status === 'failed' && job.attempts < job.maxAttempts) {[m
+     await Job.findByIdAndUpdate(job._id, {[m
+       $set: { status: 'pending', claimedBy: null, leaseExpiresAt: null, nextRunAt: new Date(now.getTime() + 10000), lastError: error || 'Retrying after failure.' },[m

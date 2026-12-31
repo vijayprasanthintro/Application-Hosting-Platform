@@ -118,7 +118,8 @@ See [docker-laptop2.md](docker-laptop2.md) for the full Docker walkthrough.
 | `WORKER_EXECUTOR` | `simulator` | `simulator` or `docker`. |
 | `WORKER_POLL_INTERVAL_MS` | `2500` | Poll cadence. |
 | `WORKER_HEARTBEAT_INTERVAL_MS` | `15000` | Heartbeat cadence. |
-| `WORKER_BUILD_ROOT` | `<tmp>/visabel-builds` | Where clones/builds live. |
+| `VISABEL_BUILD_DIR` | `/home/vijay/visabel-builds` | Where clones/builds live. Must be a persistent disk path, not a small tmpfs. |
+| `WORKER_BUILD_ROOT` | (legacy alias) | Used only when `VISABEL_BUILD_DIR` is unset. |
 | `WORKER_PUBLIC_HOST` | `localhost` | Public host for the deployment URL (use the LAN IP for cross-device access). |
 | `DOCKER_MEMORY_LIMIT` / `DOCKER_CPUS` | `512m` / `1` | Container limits. |
 | `DOCKER_NODE_IMAGE` | `node:20-alpine` | Build/runtime base image. |

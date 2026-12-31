@@ -12,6 +12,7 @@ router.patch('/:projectId', projectController.updateProject);
 router.delete('/:projectId', projectController.deleteProject);
 
 router.post('/:projectId/env', projectController.addEnvVar);
+router.post('/:projectId/env/bulk', projectController.bulkUpsertEnvVars);
 router.patch('/:projectId/env/:envId', projectController.updateEnvVar);
 router.delete('/:projectId/env/:envId', projectController.deleteEnvVar);
 

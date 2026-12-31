@@ -3,6 +3,8 @@ import { endpoints, setUnauthorizedHandler } from '../services/api';
 
 const AuthContext = createContext(null);
 
+const SESSION_ERROR_CODES = new Set(['SESSION_EXPIRED', 'SESSION_INVALID', 'UNAUTHORIZED']);
+
 export function AuthProvider({ children }) {
   const [user, setUser] = useState(null);
   const [loading, setLoading] = useState(true);
@@ -21,6 +23,7 @@ export function AuthProvider({ children }) {
         setUser(null);
         if (err.code === 'SESSION_EXPIRED' || err.code === 'SESSION_INVALID') setSessionExpired(true);
       } else {
+        // Network / server errors must not log the user out.
         setLoadError(err.message || 'Could not load your account.');
       }
     } finally {
@@ -32,8 +35,11 @@ export function AuthProvider({ children }) {
 
   useEffect(() => {
     setUnauthorizedHandler((err) => {
+      // Only genuine session failures end the session. A 401 such as
+      // INVALID_CREDENTIALS (wrong password) must not log the user out.
+      if (err && err.code && !SESSION_ERROR_CODES.has(err.code)) return;
       setUser(null);
-      if (err.code === 'SESSION_EXPIRED' || err.code === 'SESSION_INVALID') setSessionExpired(true);
+      if (err && (err.code === 'SESSION_EXPIRED' || err.code === 'SESSION_INVALID')) setSessionExpired(true);
     });
     return () => setUnauthorizedHandler(null);
   }, []);

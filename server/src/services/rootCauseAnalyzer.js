@@ -73,8 +73,16 @@ const MODULE_PATTERNS = [
 const PEER_DEPENDENCY_PATTERNS = [
   /ERESOLVE/i,
   /unable to resolve dependency tree/i,
-  /peer dep(?:endency)?/i,
-  /conflicting peer/i,
+];
+
+// Hard disk / tmpfs exhaustion. These fatal errors must be diagnosed as disk
+// space, never as a GitHub authentication or repository-access problem.
+const DISK_SPACE_PATTERNS = [
+  /no space left on device/i,
+  /\bENOSPC\b/,
+  /disk quota exceeded/i,
+  /not enough (?:free )?disk space/i,
+  /insufficient (?:free )?disk space/i,
 ];
 
 const NGINX_PERMISSION_PATTERNS = [
@@ -245,6 +253,8 @@ function extractEnvName(text) {
     /(?:missing|required|not set|not defined|undefined)[^\n]*?(?:environment\s*variable|environment|env\s*var)[^\n]*?([A-Z][A-Z0-9_]{1,})/i,
     /(?:environment\s*variable|environment|env\s*var)[^\n]*?(?:missing|required|not set|not defined|undefined)[^\n]*?([A-Z][A-Z0-9_]{1,})/i,
     /(?:^|[\s"'])["']?([A-Z][A-Z0-9_]{2,})["']?\s+(?:is|are)\s+(?:required|missing|not set|not defined|undefined)/i,
+    // "MONGODB_URI (or legacy alias MONGO_URI) is not set"
+    /([A-Z][A-Z0-9_]{2,})\s*\((?:[^)]*)\)\s*(?:is|are)\s+(?:required|missing|not set|not defined|undefined)/i,
     /process\.env\.([A-Z][A-Z0-9_]+)/i,
     /variable[:\s]+["']?([A-Z][A-Z0-9_]{1,})/i,
   ];
@@ -389,6 +399,53 @@ function analyze(input = {}) {
     );
   }
 
+  // 0. Storage exhaustion / permission failures. Direct fatal errors that must
+  // win over the downstream symptoms they cause (git clone failures, build
+  // errors, ...). Never classified as a GitHub authentication problem.
+  const STORAGE_CATEGORIES = new Set([
+    'DISK_SPACE_EXHAUSTED', 'DOCKER_STORAGE_EXHAUSTED', 'BUILD_WORKSPACE_FULL',
+    'INODE_EXHAUSTED', 'STORAGE_PERMISSION_DENIED',
+  ]);
+  const kind = String(input.storageKind || input.kind || error.kind || '').toUpperCase();
+  const storageKind = STORAGE_CATEGORIES.has(kind)
+    ? kind
+    : (STORAGE_CATEGORIES.has(category.toUpperCase()) ? category.toUpperCase() : '');
+  const diskEvidence = DISK_SPACE_PATTERNS.some((pattern) => pattern.test(combined));
+  const storagePermission = storageKind === 'STORAGE_PERMISSION_DENIED'
+    || (/EACCES|permission denied|read-only file system/i.test(combined) && /workspace|build root|visabel-builds/i.test(combined));
+  if (storagePermission) {
+    return completed(
+      'The build workspace filesystem is not writable by the worker process (storage permission denied), so the repository could not be cloned or built.',
+      88,
+      pickEvidence(lines, [/EACCES|permission denied|read-only file system/i, /workspace|build root|visabel-builds/i], redact, { fallback }),
+      'Fix the ownership/permissions of VISABEL_BUILD_DIR (it must be writable by the worker user, e.g. chown -R $USER /home/vijay/visabel-builds) or point it at a writable persistent volume, then redeploy.'
+    );
+  }
+  if (storageKind === 'INODE_EXHAUSTED' || (diskEvidence && /inode/i.test(combined))) {
+    return completed(
+      'The build filesystem ran out of inodes, so new files could not be created even though bytes may still be free. This typically means a huge number of small files (node_modules, old workspaces, Docker layers) accumulate on the filesystem.',
+      90,
+      pickEvidence(lines, [/inode/i, ...DISK_SPACE_PATTERNS], redact, { fallback }),
+      'Remove abandoned build workspaces and unused Docker data on that filesystem (the worker prunes stale workspaces automatically), or move VISABEL_BUILD_DIR to a filesystem with more inodes, then redeploy.'
+    );
+  }
+  if (storageKind === 'DOCKER_STORAGE_EXHAUSTED' || (diskEvidence && /docker|buildkit|overlay|failed to solve/i.test(combined))) {
+    return completed(
+      'Docker storage is exhausted: the Docker data root ran out of disk space while building the deployment image.',
+      88,
+      pickEvidence(lines, [...DISK_SPACE_PATTERNS, /docker|buildkit|overlay|failed to solve/i], redact, { fallback }),
+      'Reclaim Docker space on the worker: docker builder prune, docker image prune (dangling images only), or move Docker data-root to a larger disk. Never remove volumes or running containers. Then redeploy.'
+    );
+  }
+  if (diskEvidence || storageKind) {
+    return completed(
+      'The deployment failed because the build workspace ran out of disk space while cloning or building the project.',
+      92,
+      pickEvidence(lines, DISK_SPACE_PATTERNS, redact, { fallback }),
+      'Free disk space on the worker (abandoned workspaces and Docker build cache are pruned automatically) or set VISABEL_BUILD_DIR to a larger persistent volume, then redeploy.'
+    );
+  }
+
   // 1. Missing build script (npm/pnpm/yarn "Missing script").
   const missingScript = firstCapture(combined, MISSING_SCRIPT_PATTERNS);
   if (missingScript) {
@@ -473,6 +530,18 @@ function analyze(input = {}) {
       80,
       pickEvidence(lines, [new RegExp(escapeRegExp(moduleName)), /cannot find module|failed to resolve|could not resolve/i], redact, { fallback }),
       `Check the import path for "${moduleName}" and confirm the file exists in the repository at the configured root directory.`
+    );
+  }
+
+  // 4b. Build tool executable missing (e.g. "sh: 1: vite: not found").
+  const missingTool = /(?:^|\n)\s*(?:sh: \d+: )?(vite|tsc|webpack|react-scripts|next|ng|rollup|esbuild|nodemon|pm2): (?:not found|command not found)/i.exec(combined);
+  if (missingTool) {
+    const tool = missingTool[1];
+    return completed(
+      `The ${tool} executable was not available when the build command ran. This usually means build-time devDependencies were not installed in the selected workspace (for example because NODE_ENV=production made npm omit them) or the build ran in a directory that has no package.json.`,
+      90,
+      pickEvidence(lines, [new RegExp(`${escapeRegExp(tool)}: (?:not found|command not found)`, 'i'), /npm (?:warn|err)/i], redact, { fallback }),
+      `Ensure ${tool} is listed in the component's devDependencies and that the install step installs devDependencies (VISABEL installs them with --include=dev for npm). Verify the root directory points at the package.json that defines the build script, then redeploy.`
     );
   }
 

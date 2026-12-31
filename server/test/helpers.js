@@ -12,7 +12,10 @@ let server;
 let baseUrl;
 
 async function startTestServer() {
-  await mongoose.connect(config.testMongoUri, { serverSelectionTimeoutMS: 8000 });
+  // Force a dedicated test DB name to avoid colliding with a running dev/prod worker
+  // or wiping non-test data when MONGODB_URI/TEST_MONGODB_URI point to the same cluster.
+  const dbName = process.env.TEST_MONGODB_DB_NAME || 'visabel_test';
+  await mongoose.connect(config.testMongoUri, { serverSelectionTimeoutMS: 8000, dbName });
   const app = createApp();
   await new Promise((resolve) => {
     server = app.listen(0, resolve);
@@ -28,6 +31,11 @@ async function stopTestServer() {
 }
 
 async function resetDatabase() {
+  const expectedDbName = process.env.TEST_MONGODB_DB_NAME || 'visabel_test';
+  const connectedDbName = mongoose.connection.db && mongoose.connection.db.databaseName;
+  if (connectedDbName !== expectedDbName) {
+    throw new Error(`Refusing to reset database "${connectedDbName || '(unknown)'}"; expected test database "${expectedDbName}".`);
+  }
   const collections = await mongoose.connection.db.collections();
   for (const collection of collections) await collection.deleteMany({});
   resetLimiters();

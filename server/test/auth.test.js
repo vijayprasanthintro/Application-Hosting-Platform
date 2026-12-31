@@ -83,6 +83,30 @@ test('expired sessions are rejected with SESSION_EXPIRED', async () => {
   assert.equal(res.body.error.code, 'SESSION_EXPIRED');
 });
 
+test('an active session is renewed before it expires', async () => {
+  const client = await createUserClient({ email: 'renew@visabel.test' });
+  const now = Math.floor(Date.now() / 1000);
+  // A session that is nearly over: 6 days old, 1 hour left.
+  const nearlyExpired = jwt.sign(
+    { sub: client.user.id, email: client.email, iat: now - 6 * 24 * 3600, exp: now + 3600 },
+    config.jwtSecret
+  );
+  const res = await apiFetch('/api/auth/me', { cookies: { visabel_token: nearlyExpired, visabel_csrf: client.cookies.visabel_csrf } });
+  assert.equal(res.status, 200);
+  assert.ok(res.cookies.visabel_token, 'renewed token should be set');
+  assert.notEqual(res.cookies.visabel_token, nearlyExpired, 'a renewed token should be issued');
+
+  const check = await apiFetch('/api/auth/me', { cookies: { visabel_token: res.cookies.visabel_token, visabel_csrf: client.cookies.visabel_csrf } });
+  assert.equal(check.status, 200);
+});
+
+test('a fresh session is not renewed', async () => {
+  const client = await createUserClient({ email: 'fresh@visabel.test' });
+  const res = await apiFetch('/api/auth/me', { cookies: client.cookies });
+  assert.equal(res.status, 200);
+  assert.equal(res.cookies.visabel_token, client.cookies.visabel_token);
+});
+
 test('profile update and password change work', async () => {
   const client = await createUserClient({ email: 'profile@visabel.test' });
   const updated = await apiFetch('/api/auth/profile', {

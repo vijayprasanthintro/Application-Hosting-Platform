@@ -28,6 +28,7 @@ async function getWorkerStatus() {
     lastSeenAt: w.lastSeenAt,
     activeJobs: w.activeJobs,
     simulated: w.executor === 'simulator',
+    storage: w.storage || null,
   }));
   return {
     mode: online.length ? 'available' : 'unavailable',
@@ -38,7 +39,7 @@ async function getWorkerStatus() {
   };
 }
 
-async function heartbeat({ workerId, executor, version, capabilities, host, activeJobs }) {
+async function heartbeat({ workerId, executor, version, capabilities, host, activeJobs, storage }) {
   await Worker.findOneAndUpdate(
     { workerId },
     {
@@ -49,6 +50,7 @@ async function heartbeat({ workerId, executor, version, capabilities, host, acti
         capabilities: Array.isArray(capabilities) ? capabilities.slice(0, 20) : [],
         lastSeenAt: new Date(),
         activeJobs: Number(activeJobs || 0),
+        ...(storage && typeof storage === 'object' ? { storage } : {}),
       },
       $setOnInsert: { workerId },
     },
@@ -287,7 +289,14 @@ async function buildDeployPayload(job, deployment, project) {
           githubToken = decrypted;
           authDiagnostic.repositoryAccess = 'failed';
           authDiagnostic.cloneAuthMethod = 'bearer_with_basic_fallback';
-          credentialWarning = 'The GitHub token is valid but may have no access to this repository. Check repository permissions if clone fails.';
+          const reason = repoAccess.reason;
+          credentialWarning = reason === 'rate_limited'
+            ? 'GitHub rate limit reached, so repository access could not be verified. The clone will still be attempted.'
+            : reason === 'not_found'
+              ? 'GitHub reports the repository as not found or no access for this token. If it is private, grant the token access to it. The clone will still be attempted.'
+              : reason === 'forbidden'
+                ? 'GitHub denied repository access for this token (insufficient permissions or organization approval required). The clone may fail.'
+                : 'Repository access could not be verified with this token (no access confirmed). The clone will still be attempted.';
         } else {
           githubToken = decrypted;
           authDiagnostic.repositoryAccess = 'success';
@@ -360,6 +369,7 @@ async function claimNextJob(workerId) {
         containerRef: target.containerRef,
         url: target.url,
         config: target.configSnapshot || null,
+        components: target.components || null,
       },
     },
   };
@@ -393,6 +403,7 @@ async function reportJobStatus({ jobId, workerId, update }) {
   if (update.executor) deployment.executor = String(update.executor);
   if (update.workerId) deployment.workerId = String(update.workerId);
   if (update.containerRef) deployment.containerRef = String(update.containerRef);
+  if (update.components !== undefined) deployment.components = update.components || null;
   if (update.url !== undefined) deployment.url = update.url || null;
   if (update.healthCheck) {
     deployment.healthCheck = {
@@ -494,6 +505,38 @@ async function completeJob({ jobId, workerId, status, error }) {
   const job = await jobService.isJobOwnedBy(jobId, workerId);
   if (!job) throw ApiError.forbidden('Job is not claimed by this worker.');
   const now = new Date();
+
+  // Storage exhaustion is often transient (cleanup frees space): pause and
+  // retry a bounded number of times instead of failing the deployment forever.
+  if (status === 'failed') {
+    const subjectId = job.type === 'deploy' ? job.deploymentId : job.targetDeploymentId;
+    const subject = subjectId ? await Deployment.findById(subjectId) : null;
+    const storageKinds = ['DISK_SPACE_EXHAUSTED', 'DOCKER_STORAGE_EXHAUSTED', 'BUILD_WORKSPACE_FULL', 'INODE_EXHAUSTED'];
+    const kind = String((subject && subject.error && subject.error.kind) || '').toUpperCase();
+    const storageFailure = storageKinds.includes(kind)
+      || /no space left on device|ENOSPC|not enough (?:free )?disk space|INODE_EXHAUSTED|DISK_SPACE_EXHAUSTED/i.test(String(error || ''));
+    const storageRetries = Number(job.storageRetries || 0);
+    if (storageFailure && storageRetries < 2) {
+      const delayMs = 60000 * (storageRetries + 1);
+      await Job.findByIdAndUpdate(job._id, {
+        $set: {
+          status: 'pending',
+          claimedBy: null,
+          leaseExpiresAt: null,
+          nextRunAt: new Date(now.getTime() + delayMs),
+          lastError: 'Paused: insufficient disk space. Retrying after storage recovery.',
+        },
+        $inc: { storageRetries: 1 },
+      });
+      if (subject) {
+        subject.status = 'queued';
+        subject.pendingAction = null;
+        subject.executionNote = `Paused: insufficient disk space on the worker. Retrying in ${Math.round(delayMs / 1000)}s after cleanup (attempt ${storageRetries + 1}/2).`;
+        await subject.save();
+      }
+      return { requeued: true, paused: true, retryInMs: delayMs };
+    }
+  }
 
   if (status === 'failed' && job.attempts < job.maxAttempts) {
     await Job.findByIdAndUpdate(job._id, {

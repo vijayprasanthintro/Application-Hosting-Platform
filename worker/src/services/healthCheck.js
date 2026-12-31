@@ -6,7 +6,7 @@ async function healthCheck(url, { attempts = 5, delayMs = 2000, timeoutMs = 5000
     try {
       const response = await fetch(url, { signal: controller.signal, redirect: 'manual' });
       clearTimeout(timer);
-      if (response.status >= 200 && response.status < 500) {
+      if (response.status >= 200 && response.status < 300) {
         return { ok: true, status: 'healthy', code: response.status, attempt };
       }
       lastError = new Error(`Health check returned HTTP ${response.status}`);

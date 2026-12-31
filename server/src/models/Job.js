@@ -10,6 +10,7 @@ const jobSchema = new mongoose.Schema({
   status: { type: String, enum: JOB_STATUSES, default: 'pending', index: true },
   attempts: { type: Number, default: 0 },
   maxAttempts: { type: Number, default: 1 },
+  storageRetries: { type: Number, default: 0 },
   claimedBy: { type: String, default: null },
   leaseExpiresAt: { type: Date, default: null },
   nextRunAt: { type: Date, default: () => new Date() },

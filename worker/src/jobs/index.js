@@ -95,6 +95,14 @@ async function handleDeployJob({ client, executor, job, payload }) {
     }).catch(() => {});
     await client.completeJob(jobId, 'failed', message).catch(() => {});
     return { ok: false, error: message };
+  } finally {
+    // Free the per-deployment workspace (repo clone + image contexts) once the
+    // job is finished, success or failure. Logs/RCA live in the database and
+    // running containers use built images, so this is safe. Never touches other
+    // deployments' workspaces.
+    if (executor.cleanup && payload.deploymentId) {
+      await executor.cleanup(payload.deploymentId).catch(() => {});
+    }
   }
 }
 

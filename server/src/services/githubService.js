@@ -212,7 +212,11 @@ async function inspectRepoAccess(token, repoUrl) {
   const path = clean.replace('https://github.com/', '');
   const response = await githubFetch(`/repos/${path}`, token);
   if (response.status === 404) return { ok: false, status: 404, reason: 'not_found' };
-  if (response.status === 401 || response.status === 403) return { ok: false, status: response.status, reason: 'forbidden' };
+  if (response.status === 401) return { ok: false, status: 401, reason: 'unauthorized' };
+  if (response.status === 403) {
+    const remaining = response.headers.get('x-ratelimit-remaining');
+    return { ok: false, status: 403, reason: remaining === '0' ? 'rate_limited' : 'forbidden' };
+  }
   if (!response.ok) return { ok: false, status: response.status, reason: 'error' };
   const repo = await response.json();
   return { ok: true, status: response.status, repo: { fullName: repo.full_name, defaultBranch: repo.default_branch, private: Boolean(repo.private), permissions: repo.permissions || null } };

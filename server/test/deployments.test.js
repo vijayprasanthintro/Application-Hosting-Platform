@@ -1,7 +1,9 @@
-const { test, before, after } = require('node:test');
+const { test, before, after, beforeEach } = require('node:test');
 const assert = require('node:assert/strict');
 const { startTestServer, stopTestServer, resetDatabase, apiFetch, createUserClient, workerFetch, baseUrl } = require('./helpers');
 const Deployment = require('../src/models/Deployment');
+const Job = require('../src/models/Job');
+const Worker = require('../src/models/Worker');
 
 let user;
 let other;
@@ -14,6 +16,13 @@ before(async () => {
   other = await createUserClient({ email: 'stranger@visabel.test' });
 });
 after(async () => { await stopTestServer(); });
+
+// Tests share one DB (for the dashboard aggregate test). Drain leftover jobs/workers between
+// tests so a queued job or a stale worker heartbeat from an earlier case cannot leak.
+beforeEach(async () => {
+  await Job.deleteMany({});
+  await Worker.deleteMany({});
+});
 
 async function createProject(client = user, body = {}) {
   const res = await apiFetch('/api/projects', {
@@ -35,6 +44,7 @@ async function runDeployToReady(projectId, { simulated = true } = {}) {
   const claim = await workerFetch('/api/worker/v1/jobs/pending', { method: 'GET', workerId });
   assert.ok(claim.body && claim.body.job, 'worker should claim a job');
   const jobId = claim.body.payload.jobId;
+  assert.equal(claim.body.payload.deploymentId, deploymentId);
   assert.equal(claim.body.payload.type, 'deploy');
   assert.equal(claim.body.payload.source.repoUrl, 'https://github.com/visabel/demo-app.git');
 
@@ -91,6 +101,7 @@ test('full deploy lifecycle: queued -> building -> deploying -> ready, with logs
 
   const claim = await workerFetch('/api/worker/v1/jobs/pending', { method: 'GET', workerId });
   assert.ok(claim.body.job);
+  assert.equal(claim.body.payload.deploymentId, deploymentId);
   const jobId = claim.body.payload.jobId;
 
   const building = await workerFetch(`/api/worker/v1/jobs/${jobId}/status`, {
@@ -171,6 +182,50 @@ test('secret environment values are redacted from logs', async () => {
   assert.ok(!text.includes('ghp_abcdefghijklmnopqrstuvwxyz123456'), 'github tokens must be redacted from logs');
 });
 
+test('storage failure pauses the deployment, requeues the job and RCA reports disk space', async () => {
+  const project = await createProject(user, { name: 'Low Disk App' });
+  const created = await createDeployment(user, project.id);
+  const deploymentId = created.body.deployment.id;
+
+  const claim = await workerFetch('/api/worker/v1/jobs/pending', { method: 'GET', workerId });
+  assert.ok(claim.body && claim.body.job, 'worker should claim the deploy job');
+  const jobId = claim.body.payload.jobId;
+  assert.equal(claim.body.payload.deploymentId, deploymentId);
+
+  await workerFetch(`/api/worker/v1/jobs/${jobId}/status`, { method: 'POST', workerId, body: { status: 'building', simulated: false, executor: 'docker', workerId } });
+  await workerFetch(`/api/worker/v1/jobs/${jobId}/status`, {
+    method: 'POST', workerId,
+    body: {
+      status: 'failed', simulated: false, executor: 'docker', workerId,
+      error: { phase: 'clone', message: 'No space left on device', kind: 'DISK_SPACE_EXHAUSTED' },
+    },
+  });
+  const complete = await workerFetch(`/api/worker/v1/jobs/${jobId}/complete`, { method: 'POST', workerId, body: { status: 'failed', error: 'No space left on device' } });
+  assert.equal(complete.status, 200);
+
+  const Job = require('../src/models/Job');
+  const pausedJob = await Job.findById(jobId);
+  assert.equal(pausedJob.status, 'pending', 'storage failure must requeue instead of failing permanently');
+  assert.equal(pausedJob.storageRetries, 1);
+
+  const fetched = await apiFetch(`/api/deployments/${deploymentId}`, { cookies: user.cookies });
+  assert.equal(fetched.body.deployment.status, 'queued');
+  assert.match(fetched.body.deployment.executionNote, /insufficient disk space/i);
+  assert.ok(fetched.body.deployment.rootCauseAnalysis, 'RCA should be stored for the failed attempt');
+  assert.match(fetched.body.deployment.rootCauseAnalysis.rootCause, /disk space/i);
+  assert.doesNotMatch(fetched.body.deployment.rootCauseAnalysis.rootCause, /github|authentication/i);
+
+  // Fast-forward the backoff: the paused job must become claimable again.
+  await Job.findByIdAndUpdate(jobId, { $set: { nextRunAt: new Date(Date.now() - 1000) } });
+  const reclaim = await workerFetch('/api/worker/v1/jobs/pending', { method: 'GET', workerId });
+  assert.ok(reclaim.body && reclaim.body.job, 'paused job should be claimable after the backoff');
+  assert.equal(String(reclaim.body.job._id), String(jobId));
+
+  // Clean up so later tests have an empty queue.
+  await apiFetch(`/api/deployments/${deploymentId}/cancel`, { method: 'POST', cookies: user.cookies });
+  await workerFetch(`/api/worker/v1/jobs/${jobId}/complete`, { method: 'POST', workerId, body: { status: 'cancelled' } });
+});
+
 test('queued deployments can be cancelled', async () => {
   const project = await createProject(user, { name: 'Cancel Me' });
   const created = await createDeployment(user, project.id);
@@ -184,16 +239,53 @@ test('queued deployments can be cancelled', async () => {
   assert.equal(claim.body.job, null, 'cancelled deployment should not produce work');
 });
 
+test('full-stack component status, service health and URLs persist for dashboard rendering', async () => {
+  const project = await createProject(user, { name: 'Full Stack Components', type: 'mern' });
+  const created = await createDeployment(user, project.id);
+  const deploymentId = created.body.deployment.id;
+  const claim = await workerFetch('/api/worker/v1/jobs/pending', { method: 'GET', workerId });
+  assert.ok(claim.body.job);
+  const jobId = claim.body.payload.jobId;
+
+  await workerFetch(`/api/worker/v1/jobs/${jobId}/status`, { method: 'POST', workerId, body: { status: 'building', workerId } });
+  const components = {
+    frontend: { status: 'ready', url: 'https://demo.example.com', localUrl: 'http://127.0.0.1:41000', healthCheck: { status: 'healthy', code: 200 }, publicVerified: true },
+    backend: { status: 'ready', url: 'https://demo.example.com', localUrl: 'http://127.0.0.1:41001', healthCheck: { status: 'healthy', code: 200 }, publicVerified: true },
+  };
+  await workerFetch(`/api/worker/v1/jobs/${jobId}/status`, {
+    method: 'POST', workerId,
+    body: { status: 'ready', workerId, url: 'https://demo.example.com', components, healthCheck: { status: 'healthy', code: 200 } },
+  });
+  await workerFetch(`/api/worker/v1/jobs/${jobId}/complete`, { method: 'POST', workerId, body: { status: 'done' } });
+
+  const fetched = await apiFetch(`/api/deployments/${deploymentId}`, { cookies: user.cookies });
+  assert.equal(fetched.body.deployment.status, 'ready');
+  assert.equal(fetched.body.deployment.url, 'https://demo.example.com');
+  assert.deepEqual(fetched.body.deployment.components.frontend.healthCheck, components.frontend.healthCheck);
+  assert.deepEqual(fetched.body.deployment.components.backend.healthCheck, components.backend.healthCheck);
+  assert.equal(fetched.body.deployment.components.frontend.localUrl, components.frontend.localUrl);
+  assert.equal(fetched.body.deployment.components.backend.localUrl, components.backend.localUrl);
+});
+
 test('stop and restart flow through worker jobs', async () => {
   const project = await createProject(user, { name: 'Stop Start' });
   const { deploymentId } = await runDeployToReady(project.id);
+
+  const components = {
+    frontend: { status: 'ready', containerRef: `${deploymentId}-fe`, tunnelPid: 41001, url: 'https://demo.example.com' },
+    backend: { status: 'ready', containerRef: `${deploymentId}-be`, tunnelPid: 41002, url: 'https://demo.example.com' },
+  };
+  await Deployment.findByIdAndUpdate(deploymentId, { $set: { components } });
 
   const stop = await apiFetch(`/api/deployments/${deploymentId}/stop`, { method: 'POST', cookies: user.cookies });
   assert.equal(stop.status, 200);
   assert.equal(stop.body.deployment.pendingAction, 'stopping');
 
   const stopClaim = await workerFetch('/api/worker/v1/jobs/pending', { method: 'GET', workerId });
+  assert.ok(stopClaim.body.job, 'stop job should be claimable');
   assert.equal(stopClaim.body.payload.type, 'stop');
+  assert.deepEqual(stopClaim.body.payload.target.components, components,
+    'stop job must receive saved frontend/backend component metadata');
   await workerFetch(`/api/worker/v1/jobs/${stopClaim.body.payload.jobId}/status`, { method: 'POST', workerId, body: { status: 'stopped', workerId, simulated: true, executor: 'simulator' } });
   await workerFetch(`/api/worker/v1/jobs/${stopClaim.body.payload.jobId}/complete`, { method: 'POST', workerId, body: { status: 'done' } });
 
@@ -204,7 +296,10 @@ test('stop and restart flow through worker jobs', async () => {
   const restart = await apiFetch(`/api/deployments/${deploymentId}/restart`, { method: 'POST', cookies: user.cookies });
   assert.equal(restart.status, 200);
   const restartClaim = await workerFetch('/api/worker/v1/jobs/pending', { method: 'GET', workerId });
+  assert.ok(restartClaim.body.job, 'restart job should be claimable');
   assert.equal(restartClaim.body.payload.type, 'restart');
+  assert.deepEqual(restartClaim.body.payload.target.components, components,
+    'restart job must receive saved frontend/backend component metadata');
   await workerFetch(`/api/worker/v1/jobs/${restartClaim.body.payload.jobId}/status`, {
     method: 'POST', workerId, body: { status: 'ready', workerId, simulated: true, executor: 'simulator', url: 'http://sim-stop-start.visabel.test', healthCheck: { status: 'healthy', code: 200 } },
   });

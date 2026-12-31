@@ -99,6 +99,7 @@ export const endpoints = {
   deleteProject: (id) => api.delete(`/projects/${id}`),
 
   addEnv: (projectId, body) => api.post(`/projects/${projectId}/env`, body),
+  bulkEnv: (projectId, body) => api.post(`/projects/${projectId}/env/bulk`, body),
   updateEnv: (projectId, envId, body) => api.patch(`/projects/${projectId}/env/${envId}`, body),
   deleteEnv: (projectId, envId) => api.delete(`/projects/${projectId}/env/${envId}`),
 

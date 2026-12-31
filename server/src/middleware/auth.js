@@ -4,18 +4,61 @@ const ApiError = require('../utils/ApiError');
 const User = require('../models/User');
 
 const TOKEN_COOKIE = 'visabel_token';
+const COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+// Sliding sessions are capped so activity cannot extend a session forever.
+const SESSION_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 
 function readToken(req) {
-  if (req.cookies && req.cookies[TOKEN_COOKIE]) return req.cookies[TOKEN_COOKIE];
+  if (req.cookies && req.cookies[TOKEN_COOKIE]) return { token: req.cookies[TOKEN_COOKIE], fromCookie: true };
   const header = req.get('authorization') || '';
-  if (header.startsWith('Bearer ')) return header.slice(7).trim();
-  return null;
+  if (header.startsWith('Bearer ')) return { token: header.slice(7).trim(), fromCookie: false };
+  return { token: null, fromCookie: false };
 }
 
 function signToken(user) {
   return jwt.sign({ sub: String(user._id), email: user.email }, config.jwtSecret, {
     expiresIn: config.jwtExpiresIn,
   });
+}
+
+function authCookieOptions() {
+  return {
+    httpOnly: true,
+    sameSite: 'lax',
+    secure: config.cookieSecure,
+    path: '/',
+    maxAge: COOKIE_MAX_AGE,
+  };
+}
+
+function parseDurationMs(value, fallbackMs) {
+  const match = /^(\d+)\s*(ms|s|m|h|d)?$/i.exec(String(value || '').trim());
+  if (!match) return fallbackMs;
+  const amount = Number(match[1]);
+  const unit = (match[2] || 'ms').toLowerCase();
+  const factor = { ms: 1, s: 1000, m: 60000, h: 3600000, d: 86400000 }[unit] || 1;
+  return amount * factor;
+}
+
+/**
+ * Sliding session: when a valid cookie session is more than half-way through
+ * its lifetime, re-issue the cookie so an actively used session does not expire
+ * mid-use. Renewal stops after SESSION_MAX_AGE_MS from the original login.
+ */
+function maybeRenewSession(req, res, user, payload) {
+  try {
+    if (!req.cookies || !req.cookies[TOKEN_COOKIE]) return;
+    if (!payload || !payload.iat || !payload.exp) return;
+    const issuedAt = payload.iat * 1000;
+    const expiresAt = payload.exp * 1000;
+    const now = Date.now();
+    if (now - issuedAt > SESSION_MAX_AGE_MS) return;
+    const lifetime = expiresAt - issuedAt;
+    if (lifetime <= 0) return;
+    const remaining = expiresAt - now;
+    if (remaining > lifetime / 2) return;
+    res.cookie(TOKEN_COOKIE, signToken(user), authCookieOptions());
+  } catch { /* session renewal must never fail a request */ }
 }
 
 async function loadUserFromToken(token) {
@@ -30,14 +73,16 @@ async function loadUserFromToken(token) {
   }
   const user = await User.findById(payload.sub).select('+passwordHash');
   if (!user) throw ApiError.unauthorized('Account no longer exists.', 'SESSION_INVALID');
-  return user;
+  return { user, payload };
 }
 
 async function requireAuth(req, res, next) {
   try {
-    const token = readToken(req);
+    const { token } = readToken(req);
     if (!token) throw ApiError.unauthorized();
-    req.user = await loadUserFromToken(token);
+    const { user, payload } = await loadUserFromToken(token);
+    req.user = user;
+    maybeRenewSession(req, res, user, payload);
     next();
   } catch (err) {
     next(err);
@@ -46,10 +91,14 @@ async function requireAuth(req, res, next) {
 
 async function optionalAuth(req, res, next) {
   try {
-    const token = readToken(req);
-    if (token) req.user = await loadUserFromToken(token);
+    const { token } = readToken(req);
+    if (token) {
+      const { user, payload } = await loadUserFromToken(token);
+      req.user = user;
+      maybeRenewSession(req, res, user, payload);
+    }
   } catch (err) { /* unauthenticated requests continue as guest */ }
   next();
 }
 
-module.exports = { requireAuth, optionalAuth, signToken, loadUserFromToken, TOKEN_COOKIE };
+module.exports = { requireAuth, optionalAuth, signToken, loadUserFromToken, maybeRenewSession, authCookieOptions, TOKEN_COOKIE };

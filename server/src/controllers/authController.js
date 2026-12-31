@@ -4,15 +4,11 @@ const User = require('../models/User');
 const ApiError = require('../utils/ApiError');
 const asyncHandler = require('../utils/asyncHandler');
 const activityService = require('../services/activityService');
-const { signToken, TOKEN_COOKIE } = require('../middleware/auth');
+const { signToken, TOKEN_COOKIE, authCookieOptions } = require('../middleware/auth');
 const { assertFields, isEmail, isStrongPassword, NAME_PATTERN } = require('../utils/validators');
 
-const COOKIE_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
-
 function setAuthCookies(res, user) {
-  res.cookie(TOKEN_COOKIE, signToken(user), {
-    httpOnly: true, sameSite: 'lax', secure: config.cookieSecure, path: '/', maxAge: COOKIE_MAX_AGE,
-  });
+  res.cookie(TOKEN_COOKIE, signToken(user), authCookieOptions());
 }
 
 function clearAuthCookies(res) {

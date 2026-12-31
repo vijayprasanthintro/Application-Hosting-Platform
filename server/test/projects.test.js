@@ -142,3 +142,56 @@ test('environment variables of other users are protected', async () => {
   const deleteOther = await apiFetch(`/api/projects/${projectId}/env/${envId}`, { method: 'DELETE', cookies: other.cookies });
   assert.equal(deleteOther.status, 404);
 });
+
+test('bulk environment variable import adds, updates and rejects entries', async () => {
+  const created = await createProject(owner, { name: 'Bulk Env Project', type: 'mern' });
+  const projectId = created.body.project.id;
+
+  const first = await apiFetch(`/api/projects/${projectId}/env/bulk`, {
+    method: 'POST', cookies: owner.cookies,
+    body: {
+      variables: [
+        { name: 'MONGODB_URI', value: 'mongodb://localhost:27017/app' },
+        { name: 'JWT_SECRET', value: 'bulk-secret-value' },
+        { name: 'NODE_ENV', value: 'production', isSecret: false },
+      ],
+      defaultScope: 'backend',
+      isSecret: true,
+    },
+  });
+  assert.equal(first.status, 200);
+  assert.equal(first.body.added, 3);
+  assert.equal(first.body.updated, 0);
+  assert.equal(first.body.rejected.length, 0);
+  const raw = JSON.stringify(first.body);
+  assert.ok(!raw.includes('bulk-secret-value'), 'bulk response must never include plaintext secrets');
+  assert.ok(!raw.includes('valueCipher'), 'bulk response must never include cipher text');
+  assert.ok(first.body.env.some((v) => v.name === 'MONGODB_URI' && v.scope === 'backend'));
+
+  const second = await apiFetch(`/api/projects/${projectId}/env/bulk`, {
+    method: 'POST', cookies: owner.cookies,
+    body: {
+      variables: [
+        { name: 'MONGODB_URI', value: 'mongodb://changed/app' },
+        { name: '1-BAD-NAME', value: 'x' },
+        { name: 'OK_ONE', value: 'y', scope: 'frontend' },
+      ],
+      defaultScope: 'backend',
+    },
+  });
+  assert.equal(second.status, 200);
+  assert.equal(second.body.updated, 1);
+  assert.equal(second.body.added, 1);
+  assert.equal(second.body.rejected.length, 1);
+  assert.equal(second.body.rejected[0].name, '1-BAD-NAME');
+
+  const empty = await apiFetch(`/api/projects/${projectId}/env/bulk`, {
+    method: 'POST', cookies: owner.cookies, body: { variables: [] },
+  });
+  assert.equal(empty.status, 400);
+
+  const otherUser = await apiFetch(`/api/projects/${projectId}/env/bulk`, {
+    method: 'POST', cookies: other.cookies, body: { variables: [{ name: 'HACK', value: 'x' }] },
+  });
+  assert.equal(otherUser.status, 404);
+});

@@ -10,8 +10,21 @@ const CATEGORIES = Object.freeze({
   HEALTH_CHECK: 'health_check',
   WORKER_LEASE_EXPIRY: 'worker_lease_expiry',
   INVALID_PROJECT_CONFIGURATION: 'invalid_project_configuration',
+  DISK_SPACE_EXHAUSTED: 'DISK_SPACE_EXHAUSTED',
+  DOCKER_STORAGE_EXHAUSTED: 'DOCKER_STORAGE_EXHAUSTED',
+  BUILD_WORKSPACE_FULL: 'BUILD_WORKSPACE_FULL',
+  INODE_EXHAUSTED: 'INODE_EXHAUSTED',
+  STORAGE_PERMISSION_DENIED: 'STORAGE_PERMISSION_DENIED',
   UNKNOWN: 'unknown',
 });
+
+const STORAGE_PATTERNS = [
+  /no space left on device/i,
+  /\bENOSPC\b/,
+  /disk quota exceeded/i,
+  /not enough (?:free )?disk space/i,
+  /insufficient (?:free )?disk space/i,
+];
 
 const CLONE_PATTERNS = [
   /fatal:\s*could not read/i,
@@ -90,6 +103,37 @@ function classify({ phase, message, errorMessage, logsSnippet } = {}) {
       category: CATEGORIES.WORKER_LEASE_EXPIRY,
       explanation: 'Worker lease expired before job completion.',
       phase: phase || 'timeout',
+      confidence: 'high',
+      evidence: redactEvidence(message || errorMessage),
+    };
+  }
+
+  // Storage exhaustion is a direct fatal error and must never be classified as
+  // a GitHub authentication / clone problem (it commonly happens *during* clone).
+  if (matchesAny(combined, STORAGE_PATTERNS)) {
+    const inode = /inode/i.test(combined) || /INODE_EXHAUSTED/.test(combined);
+    const dockerStorage = /docker|buildkit|overlay|failed to solve|image/i.test(combined);
+    const category = inode
+      ? CATEGORIES.INODE_EXHAUSTED
+      : (dockerStorage ? CATEGORIES.DOCKER_STORAGE_EXHAUSTED : CATEGORIES.BUILD_WORKSPACE_FULL);
+    return {
+      category,
+      explanation: inode
+        ? 'The build filesystem ran out of inodes.'
+        : dockerStorage
+          ? 'Docker storage (images/build cache) is exhausted.'
+          : 'The build workspace filesystem is full.',
+      phase: phase || 'clone',
+      confidence: 'high',
+      evidence: redactEvidence(message || errorMessage),
+    };
+  }
+  if (/EACCES|permission denied|read-only file system/i.test(combined)
+    && /workspace|build root|visabel-builds|VISABEL_BUILD_DIR/i.test(combined)) {
+    return {
+      category: CATEGORIES.STORAGE_PERMISSION_DENIED,
+      explanation: 'The build workspace is not writable by the worker process.',
+      phase: phase || 'clone',
       confidence: 'high',
       evidence: redactEvidence(message || errorMessage),
     };

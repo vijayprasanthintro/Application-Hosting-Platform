@@ -8,6 +8,7 @@ const workerSchema = new mongoose.Schema({
   capabilities: { type: [String], default: [] },
   lastSeenAt: { type: Date, default: Date.now },
   activeJobs: { type: Number, default: 0 },
+  storage: { type: Object, default: null },
 }, { timestamps: true });
 
 module.exports = mongoose.model('Worker', workerSchema);

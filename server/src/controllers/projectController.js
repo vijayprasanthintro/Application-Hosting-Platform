@@ -273,7 +273,67 @@ const deleteEnvVar = asyncHandler(async (req, res) => {
   res.json({ env: serializeEnv(project) });
 });
 
+const bulkUpsertEnvVars = asyncHandler(async (req, res) => {
+  const project = await Project.findOne({ _id: req.params.projectId, userId: req.user._id });
+  if (!project) throw ApiError.notFound('Project not found.');
+
+  const body = req.body || {};
+  const variables = body.variables;
+  if (!Array.isArray(variables) || variables.length === 0) {
+    throw ApiError.badRequest('variables must be a non-empty array.', [{ field: 'variables', message: 'Provide at least one variable.' }]);
+  }
+  if (variables.length > 200) {
+    throw ApiError.badRequest('Too many variables in one request (max 200).');
+  }
+  const defaultScope = ENV_SCOPES.includes(body.defaultScope) ? body.defaultScope : 'both';
+  const defaultSecret = body.isSecret === undefined ? true : Boolean(body.isSecret);
+
+  const errors = [];
+  const normalized = new Map(); // key = `${name}::${scope}`
+  variables.forEach((entry, index) => {
+    if (!entry || typeof entry !== 'object') {
+      errors.push({ index, name: null, message: 'Entry must be an object with name and value.' });
+      return;
+    }
+    const name = String(entry.name || '').trim();
+    const value = entry.value === undefined || entry.value === null ? '' : String(entry.value);
+    const scope = entry.scope === undefined ? defaultScope : entry.scope;
+    const isSecret = entry.isSecret === undefined ? defaultSecret : Boolean(entry.isSecret);
+    if (!isEnvName(name)) {
+      errors.push({ index, name, message: 'Invalid variable name. Use letters, digits and underscores; must not start with a digit.' });
+      return;
+    }
+    if (!ENV_SCOPES.includes(scope)) {
+      errors.push({ index, name, message: `Invalid scope. Use one of: ${ENV_SCOPES.join(', ')}.` });
+      return;
+    }
+    if (value.length > 10000) {
+      errors.push({ index, name, message: 'Value is too long (max 10000 characters).' });
+      return;
+    }
+    // Later entries for the same name+scope win (last one counts as an update).
+    normalized.set(`${name}::${scope}`, { name, value, scope, isSecret });
+  });
+
+  let added = 0;
+  let updated = 0;
+  for (const entry of normalized.values()) {
+    const existing = (project.env || []).find((v) => v.name === entry.name && v.scope === entry.scope);
+    if (existing) {
+      existing.valueCipher = envCipher.encrypt(entry.value);
+      existing.isSecret = entry.isSecret;
+      updated += 1;
+    } else {
+      project.env.push({ name: entry.name, valueCipher: envCipher.encrypt(entry.value), scope: entry.scope, isSecret: entry.isSecret });
+      added += 1;
+    }
+  }
+  await project.save();
+  await activityService.record(req.user._id, 'env.updated', `Bulk-imported environment variables into "${project.name}" (${added} added, ${updated} updated).`, { projectId: String(project._id) });
+  res.json({ added, updated, rejected: errors, env: serializeEnv(project), envCount: project.env.length });
+});
+
 module.exports = {
   listProjects, createProject, getProject, updateProject, deleteProject,
-  addEnvVar, updateEnvVar, deleteEnvVar, serializeEnv, toClientFull,
+  addEnvVar, updateEnvVar, deleteEnvVar, bulkUpsertEnvVars, serializeEnv, toClientFull,
 };

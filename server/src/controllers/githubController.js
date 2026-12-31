@@ -88,7 +88,7 @@ const repos = asyncHandler(async (req, res) => {
   const token = githubService.decryptToken(user.github.tokenCipher);
   if (!token) throw ApiError.badRequest('Stored GitHub credentials could not be decrypted. Reconnect GitHub.');
   const page = Math.min(Math.max(Number(req.query.page) || 1, 1), 10);
-  const perPage = 30;
+  const perPage = Math.min(Math.max(Number(req.query.perPage) || 30, 1), 100);
   const list = await githubService.listRepositories(token, { page, perPage });
   res.json({ repositories: list, page, hasMore: list.length === perPage });
 });

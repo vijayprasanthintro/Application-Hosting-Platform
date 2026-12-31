@@ -48,7 +48,10 @@ See [github-setup.md](github-setup.md).
 | `WORKER_EXECUTOR` | `simulator` | `simulator` or `docker`. |
 | `WORKER_POLL_INTERVAL_MS` | `2500` | How often the worker asks for a pending job. |
 | `WORKER_HEARTBEAT_INTERVAL_MS` | `15000` | Heartbeat cadence (the runner also heartbeats on start). |
-| `WORKER_BUILD_ROOT` | `<os tmp>/visabel-builds` | Directory where the worker clones and builds projects. |
+| `VISABEL_BUILD_DIR` | `/home/vijay/visabel-builds` | Directory where the worker clones and builds projects. Use a persistent disk volume, not a small tmpfs (`/tmp`). |
+| `WORKER_BUILD_ROOT` | (legacy alias) | Older name for `VISABEL_BUILD_DIR`; used only when `VISABEL_BUILD_DIR` is unset. |
+| `WORKER_MIN_FREE_DISK_BYTES` | `1073741824` | Minimum free space required before a deployment starts (disk-space preflight). |
+| `WORKER_WORKSPACE_MAX_AGE_DAYS` | `7` | Leftover workspaces older than this are pruned at worker startup. |
 | `WORKER_PUBLIC_HOST` | `localhost` | Host used to build the public deployment URL. Set to the worker machine's LAN address so published apps are reachable from other devices. |
 
 ### Docker executor only

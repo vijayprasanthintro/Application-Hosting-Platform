@@ -2,7 +2,7 @@ const SECRET_PATTERNS = [
   { re: /gh[pousr]_[A-Za-z0-9]{20,}/g, replacement: 'ghp_••••REDACTED••••' },
   { re: /github_pat_[A-Za-z0-9_]{20,}/g, replacement: 'github_pat_••••REDACTED••••' },
   { re: /(Bearer\s+)[A-Za-z0-9._~+/=-]{16,}/gi, replacement: '$1••••REDACTED••••' },
-  { re: /((?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization|private[_-]?key)\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|\S+)/gi, replacement: '$1••••REDACTED••••' },
+  { re: /((?:password|passwd|secret|token|api[_-]?key|access[_-]?key|authorization|private[_-]?key)\s*[:=]\s*)("[^"\n]*"|'[^'\n]*'|(?:basic|bearer)\s+\S+|\S+)/gi, replacement: '$1••••REDACTED••••' },
   { re: /-----BEGIN [A-Z ]*PRIVATE KEY-----/g, replacement: '-----BEGIN REDACTED PRIVATE KEY-----' },
 ];
 

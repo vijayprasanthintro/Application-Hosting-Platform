@@ -12,6 +12,7 @@ const heartbeat = asyncHandler(async (req, res) => {
     host: req.body && req.body.host,
     capabilities: req.body && req.body.capabilities,
     activeJobs: req.body && req.body.activeJobs,
+    storage: req.body && req.body.storage,
   }));
 });
 
@@ -48,6 +49,7 @@ const reportStatus = asyncHandler(async (req, res) => {
       executor: body.executor,
       workerId: body.workerId,
       containerRef: body.containerRef,
+      components: body.components,
       url: body.url,
       healthCheck: body.healthCheck,
       error: body.error,

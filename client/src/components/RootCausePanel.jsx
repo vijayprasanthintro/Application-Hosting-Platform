@@ -1,3 +1,5 @@
+import { useState } from 'react';
+
 const STATUS_META = {
   completed: { label: 'Analysis complete', badge: 'badge-violet' },
   insufficient_evidence: { label: 'Insufficient evidence', badge: 'badge-building' },
@@ -10,7 +12,18 @@ function confidenceTier(value) {
   return { key: 'low', label: 'low confidence' };
 }
 
+async function copyText(text) {
+  if (!text) return false;
+  try {
+    await navigator.clipboard.writeText(String(text));
+    return true;
+  } catch {
+    return false;
+  }
+}
+
 export function RootCausePanel({ analysis, rca, error }) {
+  const [copyNotice, setCopyNotice] = useState('');
   const data = analysis || rca;
   if (!data || !data.analysisStatus) {
     if (!error || !error.message) return null;
@@ -40,6 +53,18 @@ export function RootCausePanel({ analysis, rca, error }) {
   const tier = confidenceTier(confidence);
   const evidence = Array.isArray(data.evidence) ? data.evidence.filter(Boolean) : [];
   const inconclusive = data.analysisStatus !== 'completed';
+  const relatedErrors = Array.isArray(data.relatedErrors) ? data.relatedErrors.filter(Boolean) : [];
+  const verificationSteps = Array.isArray(data.verificationSteps) ? data.verificationSteps.filter(Boolean) : [];
+  const sourceLocation = data.file
+    || data.filePath
+    || (typeof data.source === 'string' ? data.source : (data.source && (data.source.file || data.source.path || data.source.name)))
+    || null;
+  const lineNumber = data.line ?? data.lineNumber ?? data.sourceLine ?? (data.source && typeof data.source === 'object' ? (data.source.line ?? data.source.lineNumber) : null) ?? null;
+
+  const onCopy = async (label, text) => {
+    const ok = await copyText(text);
+    setCopyNotice(ok ? `${label} copied.` : `Could not copy ${label.toLowerCase()}.`);
+  };
 
   return (
     <section className={`card rca-card rca-${tier.key}`} aria-labelledby="rca-title">
@@ -69,6 +94,19 @@ export function RootCausePanel({ analysis, rca, error }) {
         <span className="rca-confidence-label">{tier.label}</span>
       </div>
 
+      {(data.errorTitle || data.category || sourceLocation || lineNumber != null || data.component || data.phase || !sourceLocation) ? (
+        <div className="rca-section">
+          {data.errorTitle ? <p><strong>{data.errorTitle}</strong></p> : null}
+          <ul className="rca-evidence">
+            {data.category ? <li>Category: {data.category}</li> : null}
+            {sourceLocation ? <li>Source: {sourceLocation}{lineNumber != null ? `:${lineNumber}` : ''}</li> : null}
+            {!sourceLocation && lineNumber == null ? <li>Exact source line unavailable from the captured evidence.</li> : null}
+            {data.component ? <li>Service: {data.component}</li> : null}
+            {data.phase ? <li>Deployment phase: {data.phase}</li> : null}
+          </ul>
+        </div>
+      ) : null}
+
       <div className="rca-section">
         <span className="rca-label">Root cause</span>
         <p>{data.rootCause || 'No root cause could be determined from the available evidence.'}</p>
@@ -87,6 +125,30 @@ export function RootCausePanel({ analysis, rca, error }) {
         <span className="rca-label">Suggested fix</span>
         <p>{data.suggestedFix || 'Review the full deployment logs to identify the cause.'}</p>
       </div>
+
+      {relatedErrors.length ? (
+        <div className="rca-section">
+          <span className="rca-label">Related errors</span>
+          <ul className="rca-evidence">
+            {relatedErrors.map((item, index) => <li key={index}>{typeof item === 'string' ? item : (item.message || item.title || JSON.stringify(item))}</li>)}
+          </ul>
+        </div>
+      ) : null}
+
+      {verificationSteps.length ? (
+        <div className="rca-section">
+          <span className="rca-label">Verification</span>
+          <ol>
+            {verificationSteps.map((step, index) => <li key={index}>{step}</li>)}
+          </ol>
+        </div>
+      ) : null}
+
+      <div className="row" style={{ gap: 8, marginTop: 12 }}>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onCopy('Error', error?.message || data.rootCause || data.evidence?.join('\n'))}>Copy error</button>
+        <button type="button" className="btn btn-secondary btn-sm" onClick={() => onCopy('Fix', data.suggestedFix)} disabled={!data.suggestedFix}>Copy fix</button>
+      </div>
+      {copyNotice ? <p className="rca-note" role="status">{copyNotice}</p> : null}
 
       {inconclusive ? (
         <p className="rca-note">
