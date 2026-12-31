@@ -38,7 +38,7 @@ function getAuthorizationUrl(state) {
 
 async function githubFetch(path, token, options = {}) {
   const response = await fetch(`${GITHUB_API}${path}`, {
-    ...options,
+    ...options, signal:AbortSignal.timeout(7000), redirect:'error',
     headers: {
       Accept: 'application/vnd.github+json',
       'User-Agent': 'visabel-platform',
@@ -53,7 +53,7 @@ async function githubFetch(path, token, options = {}) {
 async function exchangeCodeForToken(code) {
   if (!isConfigured()) throw ApiError.badRequest('GitHub integration is not configured on this server.');
   const response = await fetch(`${GITHUB_WEB}/login/oauth/access_token`, {
-    method: 'POST',
+    method:'POST', signal:AbortSignal.timeout(7000), redirect:'error',
     headers: { Accept: 'application/json', 'Content-Type': 'application/json', 'User-Agent': 'visabel-platform' },
     body: JSON.stringify({
       client_id: config.github.clientId,
@@ -63,9 +63,7 @@ async function exchangeCodeForToken(code) {
   });
   if (!response.ok) throw ApiError.badRequest('GitHub OAuth token exchange failed.');
   const data = await response.json();
-  if (data.error || !data.access_token) {
-    throw ApiError.badRequest(`GitHub OAuth error: ${data.error_description || data.error || 'no access token returned'}.`);
-  }
+  if(data.error || !data.access_token)throw ApiError.badRequest('GitHub OAuth exchange was rejected.');
   return { token: data.access_token, scope: data.scope || '' };
 }
 

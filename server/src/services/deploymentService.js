@@ -296,23 +296,14 @@ async function buildDeployPayload(job, deployment, project) {
         credentialWarning = 'The stored GitHub credential was rejected by GitHub. Reconnect GitHub or update the token before deploying private repositories.';
       } else {
         authDiagnostic.tokenValidation = 'success';
-        const repoAccess = await githubService.inspectRepoAccess(decrypted, project.repoUrl);
+        const repoAccess = await githubService.inspectRepoAccess(decrypted, deployment.source.repoUrl);
         if (!repoAccess.ok) {
-          githubToken = decrypted;
-          authDiagnostic.repositoryAccess = 'failed';
-          authDiagnostic.cloneAuthMethod = 'bearer_with_basic_fallback';
-          const reason = repoAccess.reason;
-          credentialWarning = reason === 'rate_limited'
-            ? 'GitHub rate limit reached, so repository access could not be verified. The clone will still be attempted.'
-            : reason === 'not_found'
-              ? 'GitHub reports the repository as not found or no access for this token. If it is private, grant the token access to it. The clone will still be attempted.'
-              : reason === 'forbidden'
-                ? 'GitHub denied repository access for this token (insufficient permissions or organization approval required). The clone may fail.'
-                : 'Repository access could not be verified with this token (no access confirmed). The clone will still be attempted.';
+          authDiagnostic.repositoryAccess='failed';
+          credentialWarning='No access confirmed for this token. Only anonymous checkout is allowed.';
         } else {
-          githubToken = decrypted;
+          githubToken = repoAccess.repo?.private && repoAccess.repo?.permissions?.pull!==false ? decrypted : null;
           authDiagnostic.repositoryAccess = 'success';
-          authDiagnostic.cloneAuthMethod = 'bearer_with_basic_fallback';
+          authDiagnostic.cloneAuthMethod = githubToken?'basic_header':'none';
         }
       }
     } else {
@@ -379,7 +370,11 @@ function publicLink(update, deployment) {
 
 async function reportJobStatus({jobId,workerId,leaseId,update}) {
   const job = await jobService.isJobOwnedBy(jobId,workerId,leaseId);
-  if (!job) throw ApiError.forbidden('Inactive job lease.');
+  if(!job){
+    const receipt=await Deployment.findOne({jobId,'receipt.leaseId':leaseId,'receipt.workerId':workerId,'receipt.to':update.status});
+    if(receipt)return receipt;
+    throw ApiError.forbidden('Inactive job lease.');
+  }
   const subjectId = job.deploymentId || job.targetDeploymentId;
   const filter = {_id:subjectId,jobId,activeLease:leaseId,userId:job.userId};
   const deployment = await Deployment.findOne(filter);
@@ -430,7 +425,8 @@ async function reportJobStatus({jobId,workerId,leaseId,update}) {
     const storage = job.type==='deploy' && status==='failed' && !deployment.cancelRequested &&
       ['DISK_SPACE_EXHAUSTED','DOCKER_STORAGE_EXHAUSTED','BUILD_WORKSPACE_FULL','INODE_EXHAUSTED'].includes(patch.error?.kind);
     const retryMs = storage && job.storageRetries < 2 ? 60000*(job.storageRetries+1) : 0;
-    patch.receipt={leaseId,workerId,status,retryMs,storage,at:new Date()};
+    if(update.logsIncomplete)patch.executionNote='Log delivery incomplete. Some output was unavailable.';
+    patch.receipt={to,leaseId,workerId,status,retryMs,storage,at:new Date()};
     patch.activeLease=null;
     if (status==='failed') {
       patch.attemptsHistory=[...deployment.attemptsHistory,{attempt:job.attempts,type:job.type,
@@ -455,14 +451,18 @@ async function reportJobStatus({jobId,workerId,leaseId,update}) {
   return updated;
 }
 
-async function appendJobLogs({ jobId, workerId, leaseId, lines }) {
+async function appendJobLogs({ jobId, workerId, leaseId, lines,batchId }) {
   const job = await jobService.isJobOwnedBy(jobId, workerId, leaseId);
   if (!job) throw ApiError.forbidden('Job is not claimed by this worker.');
   const deploymentId = job.type === 'deploy' ? job.deploymentId : job.targetDeploymentId;
   if (!deploymentId) return { stored: 0 };
   if (!Array.isArray(lines) || lines.length === 0) return { stored: 0 };
 
-  const deployment = await Deployment.findById(deploymentId);
+  if(batchId!==undefined && (typeof batchId!=='string'||!/^[a-f0-9-]{36}$/.test(batchId)))throw ApiError.badRequest('Invalid batch id.');
+  if(lines.length>500)throw ApiError.badRequest('Log batch too large.');
+  const prefix=batchId ? jobId+'-'+job.attempts+'-'+batchId+'-' : null;
+  if(prefix && await DeploymentLog.countDocuments({deploymentId,eventKey:{$in:lines.map((_,i)=>prefix+i)}})===lines.length)
+    return {stored:lines.length};
   const project = await Project.findById(job.projectId);
   const secrets = [];
   if (project) {
@@ -477,7 +477,8 @@ async function appendJobLogs({ jobId, workerId, leaseId, lines }) {
     line: redaction.redactLine(entry.line, secrets).slice(0, 4000),
   }));
 
-  const updated = await Deployment.findByIdAndUpdate(deploymentId, { $inc: { logSeq: safeLines.length }, $set: { logsAvailable: true } }, { new: true });
+  const updated = await Deployment.findOneAndUpdate({_id:deploymentId,jobId,activeLease:leaseId}, { $inc: { logSeq: safeLines.length }, $set: { logsAvailable: true } }, { new: true });
+  if(!updated)throw ApiError.conflict('Log lease changed.');
   const firstSeq = updated.logSeq - safeLines.length;
   const docs = safeLines.map((entry, index) => ({
     deploymentId,
@@ -486,7 +487,10 @@ async function appendJobLogs({ jobId, workerId, leaseId, lines }) {
     line: entry.line,
     at: new Date(),
   }));
-  await DeploymentLog.insertMany(docs, { ordered: false });
+  if(prefix)await DeploymentLog.bulkWrite(docs.map((doc,i)=>({updateOne:{
+    filter:{deploymentId,eventKey:prefix+i},update:{$setOnInsert:{...doc,eventKey:prefix+i}},upsert:true
+  }})));
+  else await DeploymentLog.insertMany(docs,{ordered:false});
   return { stored: docs.length };
 }
 

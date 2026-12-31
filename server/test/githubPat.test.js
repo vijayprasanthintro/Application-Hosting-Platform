@@ -177,7 +177,7 @@ test('a definitively rejected stored token is dropped from the deploy payload wi
   await workerFetch(`/api/worker/v1/jobs/${claim.body.payload.jobId}/complete`, { method: 'POST', workerId, body: { status: 'cancelled', error: 'test cleanup' } });
 });
 
-test('a valid token without repository access keeps the token but flags the diagnostic', async () => {
+test('a valid token without repository access withholds the token and flags the diagnostic', async () => {
   const client = await createUserClient({ email: 'norepo@visabel.test' });
   mockGithubApi((url) => {
     if (url.endsWith('/user')) return githubJson(200, { login: 'norepo-user', id: 31 }, { 'x-oauth-scopes': 'repo' });
@@ -195,7 +195,7 @@ test('a valid token without repository access keeps the token but flags the diag
 
   const claim = await workerFetch('/api/worker/v1/jobs/pending', { method: 'GET', workerId });
   assert.ok(claim.body && claim.body.job);
-  assert.equal(claim.body.payload.source.githubToken, PAT, 'token is still passed — clone decides');
+  assert.equal(claim.body.payload.source.githubToken,null,'denied token must remain on the API');
   assert.equal(claim.body.payload.source.authDiagnostic.tokenValidation, 'success');
   assert.equal(claim.body.payload.source.authDiagnostic.repositoryAccess, 'failed');
   assert.match(claim.body.payload.source.credentialWarning, /no access/i);
@@ -230,7 +230,7 @@ test('PAT flows to the worker payload and is redacted from deployment logs', asy
     credentialFound: true,
     tokenValidation: 'success',
     repositoryAccess: 'success',
-    cloneAuthMethod: 'bearer_with_basic_fallback',
+    cloneAuthMethod: 'basic_header',
   });
 
   await workerFetch(`/api/worker/v1/jobs/${jobId}/status`, { method: 'POST', workerId, body: { status: 'building', simulated: true, executor: 'simulator', workerId } });

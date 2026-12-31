@@ -24,6 +24,7 @@ before(async () => {
         res.end(JSON.stringify(payload));
       };
       if (auth !== 'Bearer test-worker-secret') return send(401, { error: { message: 'Invalid worker credentials.' } });
+      if(req.url.includes('/jobs/job-') && req.headers['x-visabel-lease']!=='test-lease')return send(403,{});
       const parsed = body ? JSON.parse(body) : {};
       const url = new URL(req.url, 'http://localhost');
 
@@ -83,7 +84,7 @@ test('runner executes a simulated deploy job and reports ready', async () => {
   runner.version = '0.1.0-test';
 
   pendingJob = {
-    job: { _id: 'job-1', type: 'deploy' },
+    job: { leaseId:'test-lease', _id: 'job-1', type: 'deploy' },
     payload: {
       jobId: 'job-1',
       type: 'deploy',
@@ -119,7 +120,7 @@ test('runner reports failure when the executor throws', async () => {
   const runner = new Runner({ client, executor: failing, pollIntervalMs: 50 });
 
   pendingJob = {
-    job: { _id: 'job-2', type: 'deploy' },
+    job: { leaseId:'test-lease', _id: 'job-2', type: 'deploy' },
     payload: { jobId: 'job-2', type: 'deploy', deploymentId: 'dep-fail', projectId: 'p', projectName: 'Failing', source: {}, config: { type: 'node' }, env: [] },
   };
 
@@ -136,7 +137,7 @@ test('runner executes stop and restart jobs', async () => {
   const runner = new Runner({ client, executor: simulator, pollIntervalMs: 50 });
 
   pendingJob = {
-    job: { _id: 'job-3', type: 'stop' },
+    job: { leaseId:'test-lease', _id: 'job-3', type: 'stop' },
     payload: { jobId: 'job-3', type: 'stop', deploymentId: 'dep-1', target: { deploymentId: 'dep-1', containerRef: 'sim-dep-1', url: 'http://sim.visabel.test' } },
   };
   await runner.tick();
@@ -144,7 +145,7 @@ test('runner executes stop and restart jobs', async () => {
   assert.equal(received.completes.at(-1).status, 'done');
 
   pendingJob = {
-    job: { _id: 'job-4', type: 'restart' },
+    job: { leaseId:'test-lease', _id: 'job-4', type: 'restart' },
     payload: { jobId: 'job-4', type: 'restart', deploymentId: 'dep-1', target: { deploymentId: 'dep-1', containerRef: 'sim-dep-1', url: 'http://sim.visabel.test' } },
   };
   await runner.tick();

@@ -43,6 +43,7 @@ class ApiClient {
   heartbeat(info) { return this.request('POST', '/api/worker/v1/heartbeat', info); }
   async claimJob() {
     const claim = await this.request('GET', '/api/worker/v1/jobs/pending');
+    if(claim?.job && (!claim.job.leaseId || claim.payload?.jobId!==claim.job._id || claim.job.type!==claim.payload.type))throw Error('Invalid job lease.');
     if (claim?.job?.leaseId) {
       this.leases.clear();
       this.leases.set(claim.payload.jobId, claim.job.leaseId);
@@ -50,7 +51,7 @@ class ApiClient {
     return claim;
   }
   reportStatus(jobId, update) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/status`, update); }
-  appendLogs(jobId, lines) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/logs`, { lines }); }
+  appendLogs(jobId, lines, batchId) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/logs`, { lines, batchId }); }
   completeJob(jobId, status, error) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/complete`, { status, error }); }
   renewLease(jobId) { return this.request('POST', `/api/worker/v1/jobs/${jobId}/lease`); }
   jobState(jobId) { return this.request('GET', `/api/worker/v1/jobs/${jobId}/state`); }

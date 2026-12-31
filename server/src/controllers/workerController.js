@@ -43,6 +43,7 @@ const reportStatus = asyncHandler(async (req, res) => {
     jobId: req.params.jobId, leaseId: req.leaseId,
     workerId: req.workerId,
     update: {
+      logsIncomplete:body.logsIncomplete===true,
       status: body.status,
       commit: body.commit,
       simulated: body.simulated,
@@ -64,6 +65,7 @@ const appendLogs = asyncHandler(async (req, res) => {
   res.json(await deploymentService.appendJobLogs({
     jobId: req.params.jobId, leaseId: req.leaseId,
     workerId: req.workerId,
+    batchId: body.batchId,
     lines: body.lines || [],
   }));
 });

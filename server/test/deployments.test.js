@@ -401,3 +401,14 @@ test('diagnostics use supported evidence and distinguish workspace from nginx',(
   assert.match(analyze({message:'Workspace available\nnginx: mkdir() "/var/cache/nginx/client_temp" failed (13: Permission denied)'}).rootCause,/nginx/i);
   assert.equal(analyze({message:'Unknown failure'}).file,undefined);
 });
+
+test('worker log retry is deduplicated and URI userinfo and structured secrets are redacted',async()=>{
+  const p=await createProject();
+  const id=(await createDeployment(user,p.id)).body.deployment.id;
+  const claim=await workerFetch('/api/worker/v1/jobs/pending',{method:'GET',workerId});
+  const base='/api/worker/v1/jobs/'+claim.body.payload.jobId;
+  const body={batchId:require('crypto').randomUUID(),lines:[{line:'mongodb://app:fixture@invalid {"api_key":"private-string"}'}]};
+  for(let i=0;i<2;i++)assert.equal((await workerFetch(base+'/logs',{method:'POST',workerId,body})).body.stored,1);
+  const logs=(await apiFetch('/api/deployments/'+id+'/logs',{cookies:user.cookies})).body.lines;
+  assert.equal(logs.length,1);assert.doesNotMatch(logs[0].line,/fixture|private-string/);
+});

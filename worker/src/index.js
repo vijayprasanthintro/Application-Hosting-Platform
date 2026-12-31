@@ -39,6 +39,7 @@ async function main() {
   const runner = new Runner({
     client,
     executor,
+    heartbeatIntervalMs:config.heartbeatIntervalMs,
     pollIntervalMs: config.pollIntervalMs,
     version: config.version,
     getStorage: typeof executor.getStorageInfo === 'function' ? () => executor.getStorageInfo() : null,

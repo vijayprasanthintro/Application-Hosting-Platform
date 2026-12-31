@@ -1,166 +1,73 @@
 const { createLogPump } = require('./logPump');
-
+const { sanitizeSecrets }=require('../services/process');
+const {setTimeout:delay}=require('node:timers/promises');
 class JobCancelledError extends Error {
-  constructor() { super('Deployment cancelled by user.'); this.cancelled = true; }
+  constructor(){super('Deployment cancelled by user.');this.cancelled=true;}
 }
 
-async function isCancelled(client, jobId) {
-  try {
-    const state = await client.jobState(jobId);
-    return Boolean(state && state.cancelRequested);
-  } catch {
-    return false;
+async function retry(send){
+  for(let n=0;;n++){
+    try{return await send();}
+    catch(e){
+      if(n>=2 || (e.status>=400 && e.status<500 && e.status!==429))throw e;
+      await delay(200*2**n);
+    }
   }
 }
-
-async function handleDeployJob({ client, executor, job, payload }) {
-  const jobId = payload.jobId;
-  const pump = createLogPump(client, jobId);
-  const onLog = (stream, line) => pump.push(stream, line);
-  let renewalTimer = null;
-  if (payload.source && payload.source.credentialWarning) {
-    onLog('system', `[auth] ${payload.source.credentialWarning}`);
-  }
-  const diag = payload.source && payload.source.authDiagnostic;
-  if (diag) {
-    onLog('system',
-      `[auth] GitHub credential found: ${diag.credentialFound ? 'yes' : 'no'} | ` +
-      `token validation: ${diag.tokenValidation} | ` +
-      `repository access: ${diag.repositoryAccess} | ` +
-      `clone auth method: ${diag.cloneAuthMethod}`);
-  }
-  const onStatus = async (status) => {
-    await client.reportStatus(jobId, {
-      status,
-      simulated: executor.name === 'simulator',
-      executor: executor.name,
-      workerId: client.workerId,
-    });
+async function processJob({client,executor,job,payload,shutdown,renewMs=15000}){
+  const {jobId,type}=payload;
+  if(!['deploy','stop','restart'].includes(type) || job.type!==type)throw Error('Unknown or inconsistent job type.');
+  const ctrl=new AbortController();
+  const signal=shutdown?AbortSignal.any([ctrl.signal,shutdown]):ctrl.signal;
+  let busy=false,expired=false;
+  const simulated=executor.name==='simulator';
+  const pump=createLogPump(client,jobId);
+  const secrets=[payload.source?.githubToken,...(payload.env || []).filter(v=>v.isSecret).map(v=>v.value)];
+  const scrub=line=>sanitizeSecrets(line,secrets).slice(0,4000);
+  const onLog=(stream,line)=>pump.push(stream,scrub(line));
+  const send=body=>client.reportStatus(jobId,{...body,simulated,executor:executor.name,workerId:client.workerId});
+  const checkCancelled=async()=>{
+    signal.throwIfAborted();
+    const state=await client.jobState(jobId);
+    if(typeof state?.cancelRequested!=='boolean')throw Error('Invalid job state.');
+    return state.cancelRequested;
   };
-
+  const monitor=setInterval(async()=>{
+    if(busy || signal.aborted)return;
+    busy=true;
+    try {
+      if (!(await client.renewLease(jobId))?.ok)throw Error('Renewal rejected.');
+      if(await checkCancelled())ctrl.abort(new JobCancelledError());
+    }catch{expired=true;ctrl.abort(Error('Lease renewal failed.'));}
+    finally{busy=false;}
+  },renewMs);
+  monitor.unref?.();
+  let result,failure,logsIncomplete=false;
   try {
-    renewalTimer = setInterval(() => {
-      client.renewLease(jobId).catch(() => {});
-    }, 30 * 1000);
-    renewalTimer.unref?.();
-
-    await client.reportStatus(jobId, {
-      status: 'building',
-      simulated: executor.name === 'simulator',
-      executor: executor.name,
-      workerId: client.workerId,
-    });
-
-    const result = await executor.deploy({
-      payload,
-      onLog,
-      onStatus: (status) => { onStatus(status).catch(() => {}); },
-      checkCancelled: () => isCancelled(client, jobId),
-    });
-
-    clearInterval(renewalTimer);
-    renewalTimer = null;
-    await pump.close();
-    await client.reportStatus(jobId, {
-      status: 'ready',
-      url: result.url,
-      containerRef: result.containerRef,
-      components: result.components || null,
-      simulated: Boolean(result.simulated),
-      executor: executor.name,
-      workerId: client.workerId,
-      healthCheck: result.healthCheck || null,
-      commit: result.commit || null,
-    });
-    await client.completeJob(jobId, 'done');
-    return { ok: true, url: result.url };
-  } catch (err) {
-    if (renewalTimer) clearInterval(renewalTimer);
-    await pump.close().catch(() => {});
-    if (err.cancelled) {
-      await client.reportStatus(jobId, { status: 'cancelled', simulated: executor.name === 'simulator', executor: executor.name, workerId: client.workerId }).catch(() => {});
-      await client.completeJob(jobId, 'cancelled', 'Cancelled by user.').catch(() => {});
-      return { ok: false, cancelled: true };
+    try {
+      if(payload.source?.credentialWarning)onLog('system',payload.source.credentialWarning);
+      if(type==='deploy')await send({status:'building'});
+      if(await checkCancelled())throw new JobCancelledError();
+      result=await executor[type]({payload,onLog,onStatus:async status=>{signal.throwIfAborted();await send({status});},checkCancelled,signal});
+      signal.throwIfAborted();
+    } catch(e) {
+      failure=signal.aborted?signal.reason:e;
+      onLog('stderr', 'ERROR '+scrub(failure.message));
     }
-    const message = String(err.message || err).slice(0, 2000);
-    onLog('stderr', `ERROR${err.component ? ` [${err.component}]` : ''}: ${message}`);
-    await pump.close().catch(() => {});
-    await client.reportStatus(jobId, {
-      status: 'failed',
-      simulated: executor.name === 'simulator',
-      executor: executor.name,
-      workerId: client.workerId,
-      error: { phase: err.phase || 'build', message, component: err.component || null, kind: err.cloneKind || null },
-      components: err.components || null,
-    }).catch(() => {});
-    await client.completeJob(jobId, 'failed', message).catch(() => {});
-    return { ok: false, error: message };
-  } finally {
-    // Free the per-deployment workspace (repo clone + image contexts) once the
-    // job is finished, success or failure. Logs/RCA live in the database and
-    // running containers use built images, so this is safe. Never touches other
-    // deployments' workspaces.
-    if (executor.cleanup && payload.deploymentId) {
-      await executor.cleanup(payload.deploymentId).catch(() => {});
-    }
-  }
+    try{await pump.close();}catch{logsIncomplete=true;}
+    if(expired)throw Error('Job lease lost. Manual reconciliation may be required.');
+    if(!failure && signal.aborted)failure=signal.reason;
+  } finally {clearInterval(monitor);}
+  const cancelled=failure?.cancelled && type==='deploy';
+  const outcome=failure?(cancelled?'cancelled':'failed'):'done';
+  const status=failure?(cancelled?'cancelled':'failed'):type==='stop'?'stopped':'ready';
+  const message=failure?scrub(failure.message).slice(0,2000):undefined;
+  const body=failure?{status,error:{message,phase:failure.phase || 'build',component:failure.component || null,
+    kind:failure.storageKind || failure.cloneKind || null}}:
+    {...result,status,url:simulated?null:result?.url || null};
+  // Never convert a lost acknowledgement into a second, conflicting terminal status.
+  await retry(()=>send({...body,logsIncomplete}));
+  await retry(()=>client.completeJob(jobId,outcome,message));
+  return {ok:!failure,cancelled:!!cancelled,error:message,url:body.url,logsIncomplete};
 }
-
-async function handleStopJob({ client, executor, job, payload }) {
-  const jobId = payload.jobId;
-  const pump = createLogPump(client, jobId);
-  try {
-    const result = await executor.stop({ payload, onLog: (s, l) => pump.push(s, l) });
-    await pump.close();
-    await client.reportStatus(jobId, {
-      status: 'stopped',
-      containerRef: result && result.containerRef,
-      executor: executor.name,
-      workerId: client.workerId,
-      simulated: executor.name === 'simulator',
-    });
-    await client.completeJob(jobId, 'done');
-    return { ok: true };
-  } catch (err) {
-    await pump.close().catch(() => {});
-    const message = String(err.message || err).slice(0, 2000);
-    await client.completeJob(jobId, 'failed', message).catch(() => {});
-    return { ok: false, error: message };
-  }
-}
-
-async function handleRestartJob({ client, executor, job, payload }) {
-  const jobId = payload.jobId;
-  const pump = createLogPump(client, jobId);
-  try {
-    const result = await executor.restart({ payload, onLog: (s, l) => pump.push(s, l) });
-    await pump.close();
-    await client.reportStatus(jobId, {
-      status: 'ready',
-      url: result && result.url,
-      containerRef: result && result.containerRef,
-      healthCheck: result && result.healthCheck,
-      executor: executor.name,
-      workerId: client.workerId,
-      simulated: executor.name === 'simulator',
-    });
-    await client.completeJob(jobId, 'done');
-    return { ok: true };
-  } catch (err) {
-    await pump.close().catch(() => {});
-    const message = String(err.message || err).slice(0, 2000);
-    await client.completeJob(jobId, 'failed', message).catch(() => {});
-    return { ok: false, error: message };
-  }
-}
-
-async function processJob({ client, executor, job, payload }) {
-  switch (payload.type || job.type) {
-    case 'deploy': return handleDeployJob({ client, executor, job, payload });
-    case 'stop': return handleStopJob({ client, executor, job, payload });
-    case 'restart': return handleRestartJob({ client, executor, job, payload });
-    default: throw new Error(`Unknown job type ${payload.type || job.type}`);
-  }
-}
-
-module.exports = { processJob, JobCancelledError };
+module.exports={processJob,JobCancelledError};
