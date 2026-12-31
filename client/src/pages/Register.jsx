@@ -8,10 +8,10 @@ function AuthAside() {
     <div className="auth-aside">
       <Link to="/" className="logo"><span className="logo-mark">V</span>VISABEL</Link>
       <div>
-        <h2>Your repository, running in minutes.</h2>
+        <h2>Manage your projects in one place.</h2>
         <p>Create a project, pick a branch and follow the build logs as your application comes to life.</p>
       </div>
-      <div className="tiny" style={{ color: 'rgba(255,255,255,0.6)' }}>Self-hosted · Docker-ready worker</div>
+      <div className="tiny" style={{ color: 'rgba(255,255,255,0.6)' }}>Self-hosted · Simulator available</div>
     </div>
   );
 }
@@ -45,7 +45,7 @@ export function Register() {
       <div className="auth-main">
         <div className="auth-card">
           <h1>Create your account</h1>
-          <p className="muted">Start deploying your GitHub projects in a couple of minutes.</p>
+          <p className="muted">Connect a repository or try a simulated deployment.</p>
 
           {error ? (
             <div className="alert alert-error" role="alert">

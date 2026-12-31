@@ -5,7 +5,7 @@ import {createServer} from 'vite';
 import React from 'react';
 import {renderToStaticMarkup} from 'react-dom/server';
 import {StaticRouter} from 'react-router-dom/server.js';
-import {mergeLines,verifiedUrl} from '../src/utils/deployment.js';
+import {mergeLines,verifiedUrl,frontendDefaults} from '../src/utils/deployment.js';
 
 let vite;
 before(async()=>{
@@ -29,6 +29,7 @@ test('logs keep the latest 3000 without duplicating overlapping responses',()=>{
 });
 test('simulation is clearly labeled in status and timeline',async()=>{
   const deployment={status:'ready',simulated:true};
+  assert.doesNotMatch(await render('DeploymentTimeline',{deployment:{...deployment,status:'building'}}),/Simulation complete/);
   const badge=await render('StatusBadge',deployment);
   assert.match(badge,/Simulation complete/);assert.doesNotMatch(badge,/Ready/);
   assert.doesNotMatch(await render('DeploymentTimeline',{deployment}),/Health checks passed/);
@@ -44,4 +45,12 @@ test('diagnostic panel labels inference and displays only evidence-backed file p
   const analysis={analysisStatus:'completed',file:'src/app.js',line:12,confidence:88,rootCause:'Test failure'};
   const html=await render('RootCausePanel',{analysis});
   assert.match(html,/Probable cause/);assert.match(html,/src\/app.js:12/);
+});
+
+test('static templates do not run React build commands and custom commands survive type changes',()=>{
+  const react={installCommand:'npm install',buildCommand:'npm run build',outputDir:'dist'};
+  const html=frontendDefaults(react,'react','static');
+  assert.equal(html.buildCommand,'');assert.equal(html.outputDir,'.');
+  assert.deepEqual(frontendDefaults(html,'static','react'),react);
+  assert.equal(frontendDefaults({...react,buildCommand:'pnpm build'},'react','static').buildCommand,'pnpm build');
 });

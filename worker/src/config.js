@@ -4,7 +4,7 @@ const path = require('path');
 const rootDir = path.resolve(__dirname, '..', '..');
 
 function loadRootEnv() {
-  // Node 20.6+ / 22+: --env-file-if-exists is handled by the npm scripts.
+  // Limit local configuration to worker settings. Tests bypass disk configuration.
   // This fallback parses a root .env file when present so `node src/index.js` works too.
   try {
     const fs = require('fs');
@@ -25,7 +25,7 @@ function loadRootEnv() {
   } catch { /* ignore */ }
 }
 
-if(process.env.NODE_ENV!=='test') loadRootEnv();
+if(!process.env.NODE_TEST_CONTEXT && process.env.NODE_ENV!=='test') loadRootEnv();
 
 const executor = (process.env.WORKER_EXECUTOR || 'simulator').toLowerCase();
 const buildRoot = process.env.VISABEL_BUILD_DIR || process.env.WORKER_BUILD_ROOT || path.join(os.homedir(), 'visabel-builds');
@@ -40,7 +40,7 @@ function buildRootWarning(value) {
     || resolved === path.resolve('/tmp')
     || resolved.startsWith(path.resolve('/tmp') + path.sep);
   if (!isTemp) return null;
-  return `Build root "${value}" is inside a temporary directory (${tmp}). /tmp is often a small tmpfs that fills up during Git clone and builds. Set VISABEL_BUILD_DIR to a persistent disk path such as /home/vijay/visabel-builds.`;
+  return `Build root "${value}" is inside a temporary directory (${tmp}). /tmp is often a small tmpfs that fills up during Git clone and builds. Set VISABEL_BUILD_DIR to a persistent disk path on the dedicated volume.`;
 }
 
 module.exports = {

@@ -39,10 +39,10 @@ const connect = asyncHandler(async (req, res) => {
 });
 
 const callback = asyncHandler(async (req, res) => {
-  const { code, state, error, error_description: errorDescription } = req.query;
+  const { code, state, error } = req.query;
   const fail = (message) => res.redirect(`${config.clientOrigin}/settings?github=error&message=${encodeURIComponent(message)}`);
 
-  if (error) return fail(`GitHub returned an error: ${errorDescription || error}.`);
+  if(error)return fail('GitHub did not approve this connection.');
   if (!code || !state) return fail('GitHub callback is missing the authorization code or state.');
   const expectedState = req.cookies && req.cookies[STATE_COOKIE];
   if (!expectedState || expectedState !== state) return fail('GitHub OAuth state mismatch. Please try connecting again.');
@@ -67,7 +67,7 @@ const callback = asyncHandler(async (req, res) => {
     await activityService.record(user._id, 'github.connected', `Connected GitHub account @${ghUser.login}.`);
     return res.redirect(`${config.clientOrigin}/projects/new?github=connected&import=1`);
   } catch (err) {
-    return fail(err.message || 'Failed to complete GitHub connection.');
+    return fail('Failed to complete GitHub connection.');
   }
 });
 

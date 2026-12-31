@@ -44,7 +44,7 @@ function runProcess(command, args, {cwd,onStdout,onStderr,timeoutMs=900000,env,s
       const line=raw=>{
         const safe=sanitizeSecrets(raw,secrets);
         output[name]=(output[name]+safe+'\n').slice(-65536);
-        if(safe) emit?.(safe);
+        if(safe && emit){try{emit(safe);}catch{ /* An observer cannot control the process. */ }}
       };
       child[name].on('data',buf=>{
         const parts=(pending+decoder.write(buf)).split(/\r?\n/);

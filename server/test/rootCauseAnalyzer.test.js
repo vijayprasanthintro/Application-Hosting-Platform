@@ -427,7 +427,8 @@ test('docker storage exhaustion is diagnosed as Docker storage, not GitHub auth'
 
   assert.equal(result.analysisStatus, ANALYSIS_STATUSES.COMPLETED);
   assert.match(result.rootCause, /Docker storage/i);
-  assert.match(result.suggestedFix, /builder prune|image prune/i);
+  assert.match(result.suggestedFix,/dedicated disk|quota/i);
+  assert.doesNotMatch(result.suggestedFix,/prune/i);
   assert.doesNotMatch(result.rootCause, /github|credential/i);
 });
 

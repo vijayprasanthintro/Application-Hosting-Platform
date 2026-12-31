@@ -2,7 +2,7 @@ const { spawn, execFile } = require('child_process');
 const {cleanEnvironment}=require('./process');
 const config = require('../config');
 
-const TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com/;
+const TUNNEL_URL_PATTERN = /https:\/\/[a-z0-9-]+\.trycloudflare\.com(?=$|[\s/|])/;
 
 function tunnelEnabled() {
   return config.tunnel === 'cloudflare';

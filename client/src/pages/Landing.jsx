@@ -5,7 +5,7 @@ const FEATURES = [
   { icon: '⤴', title: 'GitHub-driven deploys', body: 'Connect a GitHub repository and trigger deployments with a single click. Branch, repository and commit information travel with every deployment.' },
   { icon: '▤', title: 'Live build logs', body: 'Every command the worker runs is streamed back to the dashboard, labelled by phase and redacted of secrets before it is stored.' },
   { icon: '◱', title: 'Environment variables', body: 'Define per-project variables scoped to the frontend, the backend or both. Secrets are encrypted at rest and never returned to the browser.' },
-  { icon: '◎', title: 'Real status tracking', body: 'Queued, Building, Deploying, Ready, Failed, Stopped. Statuses change only when a worker reports them — nothing is faked.' },
+  { icon: '◎', title: 'Real status tracking', body: 'Queued, Building, Deploying, Ready, Failed, Stopped. Follow each job and see which attempts are simulations.' },
   { icon: '⧉', title: 'Frontend, backend or both', body: 'Static sites, React apps, Node/Express APIs and full-stack MERN projects share one consistent configuration model.' },
   { icon: '⇄', title: 'Lifecycle controls', body: 'Redeploy, stop and restart running applications, or cancel a deployment that has not been picked up yet.' },
 ];
@@ -18,7 +18,7 @@ const STEPS = [
 ];
 
 const FAQ = [
-  { q: 'Do I need Docker?', a: 'Not to explore the platform. VISABEL ships with a simulator executor that records realistic build logs and marks its output as SIMULATED. Real builds run on a deployment worker using Docker, which can be hosted on a second machine.' },
+  { q: 'Do I need Docker?', a: 'Not to explore the platform. VISABEL ships with a simulator executor that records realistic build logs and marks its output as SIMULATED. Live execution stays disabled until an independent Docker environment is verified.' },
   { q: 'Where do deployments actually run?', a: 'A separate deployment worker process polls the API for queued jobs, clones the repository, builds the project and starts it. The worker is decoupled so it can run on a different laptop or server than the API.' },
   { q: 'Is my source code stored?', a: 'The API stores repository metadata and configuration, not your repository contents. The worker clones the repository into a temporary working directory when it processes a job.' },
   { q: 'What happens to secrets?', a: 'Environment variables marked as secret and GitHub tokens are encrypted with AES-256-GCM. Secret values are never returned to the browser and are redacted from build logs.' },
@@ -65,7 +65,7 @@ export function Landing() {
                 <div>vite v6 building for production...</div>
                 <div>✓ 38 modules transformed.</div>
                 <div>✓ built in 1.42s</div>
-                <div style={{ color: '#86efac' }}>[SIMULATED] health check passed · deployment is ready</div>
+                <div style={{ color: '#86efac' }}>[SIMULATED] workflow complete · no site published</div>
               </div>
             </div>
           </div>
@@ -117,7 +117,7 @@ export function Landing() {
               <ul className="checklist">
                 <li>The API (Express + MongoDB) owns accounts, projects, configuration and deployment history.</li>
                 <li>A separate worker polls for jobs over a shared secret, so it can run on another machine.</li>
-                <li>Frontend-only projects can be simulated without Docker; real deployments use the Docker executor.</li>
+                <li>Try any project in simulation. Real builds require an approved disposable engine.</li>
                 <li>Statuses and URLs are only ever shown when a worker has genuinely reported them.</li>
               </ul>
               <div className="tech-grid" style={{ justifyContent: 'flex-start' }}>
@@ -125,7 +125,7 @@ export function Landing() {
                 <span className="tech-chip">Express</span>
                 <span className="tech-chip">React</span>
                 <span className="tech-chip">Node.js</span>
-                <span className="tech-chip">Docker-ready worker</span>
+                <span className="tech-chip">Isolated worker policy</span>
               </div>
             </div>
             <div className="window">

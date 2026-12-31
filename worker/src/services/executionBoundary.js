@@ -7,7 +7,7 @@ const {runProcess} = require('./process');
 
 function verifyEngine(policy, info, now=Date.now()) {
   const pinned = v => /^[a-z0-9./_-]+(?::[a-z0-9._-]+)?@sha256:[a-f0-9]{64}$/.test(v || '');
-  if (policy?.purpose !== 'visabel-disposable' || !policy.independentReview ||
+  if (policy?.purpose !== 'visabel-disposable' || typeof policy.independentReview!=='string' || !policy.independentReview.trim() ||
       !Number.isFinite(Date.parse(policy.expires)) || Date.parse(policy.expires) <= now ||
       !policy.daemonId || policy.daemonId !== info?.ID || /desktop/i.test(info.OperatingSystem+' '+info.Name) ||
       !info.SecurityOptions?.some(v=>v.includes('rootless')) || !info.SecurityOptions?.some(v=>v.includes('seccomp')) ||
@@ -30,6 +30,7 @@ async function openEngine() {
   const policy=JSON.parse(fs.readFileSync(file,'utf8'));
   if(!/^unix:\/\/\/run\/user\/[1-9]\d*\/visabel-[a-z0-9-]+\.sock$/.test(policy.socket) ||
       policy.uid!==process.getuid()) throw Error('Unapproved engine.');
+  if(!policy.socket.startsWith('unix:///run/user/'+policy.uid+'/'))throw Error('Unexpected engine user.');
   const socket=policy.socket.slice(7);
   const stat=fs.lstatSync(socket);
   if(!stat.isSocket() || fs.realpathSync(socket)!==socket || stat.uid!==policy.uid) throw Error('Unsafe engine socket.');

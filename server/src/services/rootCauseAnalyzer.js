@@ -438,7 +438,7 @@ function analyze(input = {}) {
       'The build filesystem ran out of inodes, so new files could not be created even though bytes may still be free. This typically means a huge number of small files (node_modules, old workspaces, Docker layers) accumulate on the filesystem.',
       90,
       pickEvidence(lines, [/inode/i, ...DISK_SPACE_PATTERNS], redact, { fallback }),
-      'Remove abandoned build workspaces and unused Docker data on that filesystem (the worker prunes stale workspaces automatically), or move VISABEL_BUILD_DIR to a filesystem with more inodes, then redeploy.'
+      'Ask the operator to increase the inode quota of the dedicated build disk. Preserve all unverified workspaces.'
     );
   }
   if (storageKind === 'DOCKER_STORAGE_EXHAUSTED' || (diskEvidence && /docker|buildkit|overlay|failed to solve/i.test(combined))) {
@@ -446,7 +446,7 @@ function analyze(input = {}) {
       'Docker storage is exhausted: the Docker data root ran out of disk space while building the deployment image.',
       88,
       pickEvidence(lines, [...DISK_SPACE_PATTERNS, /docker|buildkit|overlay|failed to solve/i], redact, { fallback }),
-      'Reclaim Docker space on the worker: docker builder prune, docker image prune (dangling images only), or move Docker data-root to a larger disk. Never remove volumes or running containers. Then redeploy.'
+      'Ask the operator to check the disposable engine quota or provision a larger dedicated disk. Preserve unrelated Docker resources.'
     );
   }
   if (diskEvidence || storageKind) {
@@ -454,7 +454,7 @@ function analyze(input = {}) {
       'The deployment failed because the build workspace ran out of disk space while cloning or building the project.',
       92,
       pickEvidence(lines, DISK_SPACE_PATTERNS, redact, { fallback }),
-      'Free disk space on the worker (abandoned workspaces and Docker build cache are pruned automatically) or set VISABEL_BUILD_DIR to a larger persistent volume, then redeploy.'
+      'Check available disk space and request more dedicated workspace capacity before retrying.'
     );
   }
 
@@ -673,7 +673,7 @@ function analyze(input = {}) {
         `The reported error matches the old Docker-executor guard that rejected full-stack (frontend+backend) projects, but the recorded worker version (${workerVersion}) is ${FULLSTACK_WORKER_MIN_VERSION}+ where the repository code includes full-stack Docker support. The evidence is contradictory, so the real cause cannot be confirmed from available logs alone.`,
         30,
         evidence,
-        'Confirm which worker process actually handled this job and restart it from the latest repository code (git pull && npm install in the worker directory, then restart). If the error persists after a confirmed restart, capture the worker startup log and deployment logs for diagnosis.'
+      'Compare the latest reviewed worker version with the recorded heartbeat and verify compatibility on a separate isolated worker before any approved redeploy.'
       );
     }
     if (workerVersion) {
@@ -681,14 +681,14 @@ function analyze(input = {}) {
         `The worker rejected the deployment because both frontend and backend components were enabled. The reported error matches the Docker executor guard present in worker builds before full-stack support (pre-v${FULLSTACK_WORKER_MIN_VERSION}); the recorded worker version is v${workerVersion}, which predates that support.`,
         88,
         evidence,
-        'Update the worker machine to the latest VISABEL code (git pull && npm install in the worker directory), restart the worker process/service, confirm it reports a version >= ' + FULLSTACK_WORKER_MIN_VERSION + ', then redeploy.'
+      'Compare the latest reviewed worker version with the recorded heartbeat and verify compatibility on a separate isolated worker before any approved redeploy.'
       );
     }
     return insufficient(
       'The worker rejected the deployment because both frontend and backend components were enabled. The reported error matches the old Docker executor guard used before full-stack Docker support was added, but no worker version was recorded for this deployment, so it cannot be confirmed which worker build handled the job.',
       55,
       evidence,
-      'Restart the worker from the latest VISABEL code (git pull && npm install in the worker directory, then restart the worker service/process). After restart, confirm the worker heartbeat shows the current version, then redeploy. If it still fails, capture the worker startup log and the new deployment logs.'
+      'Compare the latest reviewed worker version with the recorded heartbeat and verify compatibility on a separate isolated worker before any approved redeploy.'
     );
   }
   if (/no deployable component|no frontend or backend component/i.test(combined)) {

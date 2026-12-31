@@ -150,7 +150,7 @@ export function DeploymentDetail() {
         </div>
       </div>
 
-      {simulated ? (
+      {simulated && !workerStatus?.workers?.some(w=>w.simulated) ? (
         <div className="banner" role="status">
           <span aria-hidden="true">!</span>
           <div>
@@ -232,13 +232,13 @@ export function DeploymentDetail() {
               <dl className="kv">
                 {frontendComponent ? (
                   <>
-                    <Meta label="Frontend" value={StatusLabel(frontendComponent.status === 'ready' ? 'ready' : frontendComponent.status === 'failed' ? 'failed' : 'building')} />
+                    <Meta label="Frontend" value={StatusLabel(frontendComponent.status)} />
                     {frontendComponent.healthCheck ? <Meta label="Frontend health" value={`${frontendComponent.healthCheck.status || 'checked'}${frontendComponent.healthCheck.code ? ` (HTTP ${frontendComponent.healthCheck.code})` : ''}`} /> : null}
                   </>
                 ) : null}
                 {backendComponent ? (
                   <>
-                    <Meta label="Backend" value={StatusLabel(backendComponent.status === 'ready' ? 'ready' : backendComponent.status === 'failed' ? 'failed' : 'building')} />
+                    <Meta label="Backend" value={StatusLabel(backendComponent.status)} />
                     {backendComponent.healthCheck ? <Meta label="Backend health" value={`${backendComponent.healthCheck.status || 'checked'}${backendComponent.healthCheck.code ? ` (HTTP ${backendComponent.healthCheck.code})` : ''}`} /> : null}
                   </>
                 ) : null}
@@ -293,8 +293,8 @@ export function DeploymentDetail() {
 
       {confirmStop ? (
         <ConfirmDialog
-          title="Stop deployment"
-          message="Stopping will take this application offline. You can restart it later."
+          title={simulated?'Stop simulation':'Stop deployment'}
+          message={simulated?'Mark this simulation as stopped? No running application will change.':'Stopping will take this application offline. You can restart it later.'}
           confirmLabel="Stop"
           danger
           busy={busy}

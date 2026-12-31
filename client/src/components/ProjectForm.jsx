@@ -1,4 +1,5 @@
 import { useCallback, useEffect, useMemo, useState } from 'react';
+import { frontendDefaults } from '../utils/deployment';
 import { endpoints } from '../services/api';
 import { Modal, Spinner } from './Ui';
 import { useToast } from '../context/ToastContext';
@@ -125,7 +126,7 @@ export function ProjectForm({ initial, onSubmit, submitLabel = 'Create project',
     setForm((prev) => ({
       ...prev,
       type: value,
-      frontend: manualToggles ? prev.frontend : { ...prev.frontend, enabled: meta.frontend },
+      frontend: { ...frontendDefaults(prev.frontend,prev.type,value), enabled: manualToggles ? prev.frontend.enabled : meta.frontend },
       backend: manualToggles ? prev.backend : { ...prev.backend, enabled: meta.backend },
     }));
   };
@@ -218,7 +219,7 @@ export function ProjectForm({ initial, onSubmit, submitLabel = 'Create project',
           <div className="field">
             <label htmlFor="pf-workspace">Workspace root (monorepo)</label>
             <input id="pf-workspace" className="input" value={form.workspaceRoot} onChange={(e) => set('workspaceRoot', e.target.value)} placeholder=". (repository root)" />
-            <span className="hint">Leave empty for repository root. Use this when the app lives inside a workspace.</span>
+            <span className="hint">Leave blank to install in each component directory. Enter a dot to install at the repository root.</span>
           </div>
         </div>
       </div>

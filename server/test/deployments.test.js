@@ -426,3 +426,12 @@ test('root workspace and protected route persist across the worker contract',asy
   assert.equal(config.workspaceRoot,'.');assert.equal(config.backend.authCheckPath,'/api/account');
   assert.equal(config.backend.healthCheckPath,'/api/status');assert.equal(config.frontend.rootDir,'web');
 });
+
+test('nested deployment creation uses the owned URL project and rejects malformed ids',async()=>{
+  const p=await createProject();
+  const path='/api/projects/'+p.id+'/deployments';
+  const created=await apiFetch(path,{cookies:user.cookies,method:'POST',body:{}});
+  assert.equal(created.status,201);assert.equal(created.body.deployment.projectId,p.id);
+  assert.equal((await apiFetch(path,{cookies:other.cookies,method:'POST',body:{}})).status,404);
+  assert.equal((await createDeployment(user,{bad:true})).status,400);
+});

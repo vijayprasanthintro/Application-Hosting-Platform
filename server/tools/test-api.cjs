@@ -45,7 +45,10 @@ async function main() {
     });
     const env = { ...clean, NODE_ENV:'test', VISABEL_DEPLOY_MODE:'docker', WORKER_SHARED_SECRET:crypto.randomBytes(32).toString('hex'), VISABEL_TEST_DB:'visabel_test_' + crypto.randomBytes(12).toString('hex'),
       VISABEL_TEST_PID:String(db.pid), VISABEL_TEST_PORT:String(port) };
-    runner = spawn(process.execPath,['--test','--test-reporter=tap','--test-concurrency=1','test/**/*.test.js'],
+    const mode=process.argv[2];
+    const fixture=['--smoke','--uat','--review'].includes(mode);
+    if(fixture)Object.assign(env,{VISABEL_DEPLOY_MODE:'simulator',WORKER_EXECUTOR:'simulator',SIMULATOR_STEP_MS:mode==='--smoke'?'5':'150'});
+    runner = spawn(process.execPath,fixture?['tools/acceptance.cjs',mode]:['--test','--test-reporter=tap','--test-concurrency=1','test/**/*.test.js'],
       {cwd,env,stdio:'inherit',windowsHide:true});
     process.exitCode = (await once(runner,'exit'))[0] ?? 1;
   } finally {

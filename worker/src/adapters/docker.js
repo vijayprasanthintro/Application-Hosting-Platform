@@ -170,6 +170,7 @@ async function verifyAndPublish(engine,owner,components,settings,signal,onLog) {
     item.status='ready';
   }
   const primary=fe || be;
+  if(config.tunnel!=='none' && engine.policy.allowPublicTunnel!==true)throw Error('Publication has not been independently approved.');
   const publication=await expose(primary,settings,signal,onLog,!!fe,!!be);
   for(const item of Object.values(components)) Object.assign(item,publication);
   return {components,simulated:false,containerRef:primary.containerRef,url:publication.publicUrl,

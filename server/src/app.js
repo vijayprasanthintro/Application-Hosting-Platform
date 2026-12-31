@@ -22,7 +22,7 @@ function securityHeaders(req, res, next) {
 
 function createApp() {
   const app = express();
-  app.set('trust proxy', 1);
+  app.set('trust proxy',config.isProduction ? 'loopback' : false);
   app.use(securityHeaders);
   app.use(cors({ origin: config.clientOrigin, credentials: true }));
   app.use(express.json({ limit: '1mb' }));

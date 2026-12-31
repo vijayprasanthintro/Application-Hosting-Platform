@@ -9,6 +9,7 @@ const rootDir = fileURLToPath(new URL('..', import.meta.url));
 // Read only the API port from the repository-root .env, without loading the whole
 // file into the build (which would leak NODE_ENV=development into the bundle).
 function readApiProxyTarget() {
+  if (process.env.NODE_TEST_CONTEXT) return null;
   if (process.env.VITE_API_PROXY_TARGET) return process.env.VITE_API_PROXY_TARGET;
   try {
     const envPath = path.join(rootDir, '.env');

@@ -51,8 +51,8 @@ const getLogs = asyncHandler(async (req, res) => {
 });
 
 const createDeployment = asyncHandler(async (req, res) => {
-  const projectId = req.body && req.body.projectId;
-  if (!projectId) throw ApiError.badRequest('projectId is required.');
+  const projectId=req.params.projectId || req.body?.projectId;
+  if(typeof projectId!=='string' || !/^[0-9a-f]{24}$/i.test(projectId))throw ApiError.badRequest('A valid projectId is required.');
   const deployment = await deploymentService.createDeployment({ projectId, userId: req.user._id, kind: 'deploy' });
   const workerStatus = await deploymentService.getWorkerStatus();
   res.status(201).json({ deployment: deployment.toClient(), workerStatus });
@@ -60,7 +60,7 @@ const createDeployment = asyncHandler(async (req, res) => {
 
 const redeploy = asyncHandler(async (req, res) => {
   const projectId = req.body && req.body.projectId;
-  if (!projectId) throw ApiError.badRequest('projectId is required.');
+  if(typeof projectId!=='string' || !/^[0-9a-f]{24}$/i.test(projectId))throw ApiError.badRequest('A valid projectId is required.');
   const deployment = await deploymentService.redeployProject({ projectId, userId: req.user._id });
   const workerStatus = await deploymentService.getWorkerStatus();
   res.status(201).json({ deployment: deployment.toClient(), workerStatus });

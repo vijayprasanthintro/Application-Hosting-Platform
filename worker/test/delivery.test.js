@@ -59,3 +59,14 @@ test('a transient completion failure never generates a failed deployment status'
   await processJob({client,executor:{stop:async()=>({})},job:{type:'stop'},payload:{type:'stop',jobId:'1'}});
   assert.deepEqual(sent,['stopped']);assert.equal(calls,2);
 });
+
+test('tunnel parser rejects lookalikes and never accepts a numeric PID for shutdown',()=>{
+  const {parseTrycloudflareUrl,stopTunnel}=require('../src/services/tunnel');
+  assert.equal(parseTrycloudflareUrl('| https://demo.trycloudflare.com |'),'https://demo.trycloudflare.com');
+  assert.equal(parseTrycloudflareUrl('https://demo.trycloudflare.com.example.test'),null);
+  assert.equal(stopTunnel(0),false);
+});
+test('observer exceptions cannot crash the controller',async()=>{
+  const out=await require('../src/services/process').runProcess(process.execPath,['-e','console.log(42)'],{onStdout(){throw Error('observer');}});
+  assert.equal(out.stdout.trim(),'42');
+});

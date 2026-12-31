@@ -128,20 +128,18 @@ async function cancelDeployment({ deploymentId, userId }) {
   if (['ready', 'stopped', 'failed', 'cancelled'].includes(deployment.status)) {
     throw ApiError.badRequest(`A deployment that is ${deployment.status} can no longer be cancelled.`);
   }
-  deployment.cancelRequested = true;
-  const job = await Job.findOneAndUpdate(
-    { deploymentId: deployment._id, status: 'pending' },
-    { $set: { status: 'cancelled', doneAt: new Date(), lastError: 'Cancelled by user before a worker claimed it.' } },
-    { new: true }
-  );
-  if (job) {
-    deployment.status = 'cancelled';
-    deployment.finishedAt = new Date();
-    await deploymentLogSystem(deployment._id, 'Deployment cancelled before any worker picked it up.');
+  const updated=await Deployment.findOneAndUpdate({_id:deployment._id,userId,jobId:deployment.jobId,
+    status:{$in:['queued','building','deploying']}},{$set:{cancelRequested:true}},{new:true});
+  if(!updated)throw ApiError.conflict('Deployment already finished.');
+  const job=await Job.findOneAndUpdate({_id:deployment.jobId,deploymentId:deployment._id,status:'pending'},
+    {$set:{status:'cancelled',doneAt:new Date(),lastError:'Cancelled by user before claim.'}},{new:true});
+  if(job){
+    await Deployment.updateOne({_id:deployment._id,jobId:job._id,status:'queued',cancelRequested:true},
+      {$set:{status:'cancelled',finishedAt:new Date(),activeLease:null}});
+    await deploymentLogSystem(deployment._id,'Deployment cancelled before any worker picked it up.');
   }
-  await deployment.save();
   await activityService.record(userId, 'deployment.cancelled', 'Cancelled a deployment.', { deploymentId: String(deployment._id) });
-  return deployment;
+  return getOwnedDeployment(deploymentId,userId);
 }
 
 
@@ -183,7 +181,7 @@ async function deploymentLogSystem(deploymentId, message) {
   try {
     const deployment = await Deployment.findById(deploymentId);
     if (!deployment) return;
-    const updated = await Deployment.findByIdAndUpdate(deploymentId, { $inc: { logSeq: 1 } }, { new: true });
+    const updated = await Deployment.findByIdAndUpdate(deploymentId, { $inc: { logSeq: 1 },$set:{logsAvailable:true} }, { new: true });
     await DeploymentLog.create({
       deploymentId,
       seq: updated.logSeq,
@@ -333,7 +331,7 @@ async function buildDeployPayload(job, deployment, project) {
 
 async function claimNextJob(workerId) {
   await requeueExpiredJobsOnce();
-  const worker = await Worker.findOne({workerId,lastSeenAt:{$gt:new Date(Date.now()-WORKER_ONLINE_MS)}});
+  const worker = await Worker.findOne({workerId,executor:config.deployMode,lastSeenAt:{$gt:new Date(Date.now()-WORKER_ONLINE_MS)}});
   if (!worker) throw ApiError.forbidden('Register an active heartbeat before claiming jobs.');
   const job = await jobService.claimNextJob(workerId,worker.executor);
   if (!job) return null;

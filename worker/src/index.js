@@ -13,7 +13,7 @@ function selectExecutor() {
 function validate(c) {
   const url=new URL(c.serverUrl);
   if(!['simulator','docker'].includes(c.executor) || !['none','cloudflare'].includes(c.tunnel) ||
-    !/^[a-zA-Z0-9_.-]{1,80}$/.test(c.workerId) || c.workerSecret.length<32 ||
+    !/^[a-zA-Z0-9_.-]{1,64}$/.test(c.workerId) || c.workerSecret.length<32 ||
     ![c.pollIntervalMs,c.heartbeatIntervalMs].every(n=>Number.isInteger(n)&&n>=500&&n<=30000) ||
     url.origin!==c.serverUrl || (url.protocol!=='https:' && !(url.protocol==='http:' && ['localhost','127.0.0.1','[::1]'].includes(url.hostname))))
     throw Error('Invalid worker configuration. Require HTTPS or loopback, worker identity and a shared secret.');

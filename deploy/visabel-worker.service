@@ -1,26 +1,29 @@
+# Reference only for a newly provisioned simulator host.
 [Unit]
-Description=VISABEL deployment worker
-Documentation=https://github.com/visabel/visabel
-After=network-online.target docker.service
-Wants=network-online.target
-# If Docker is used as the executor, wait for it; harmless when absent.
+Description=VISABEL simulator
+After=network-online.target
 
 [Service]
 Type=simple
 User=visabel
 Group=visabel
 WorkingDirectory=/opt/visabel/worker
-EnvironmentFile=/opt/visabel/.env
-ExecStart=/usr/bin/node src/index.js
-Restart=always
-RestartSec=5
-# Give the worker a moment to drain on shutdown.
-TimeoutStopSec=30
-# Basic hardening — the worker still needs network + docker socket access.
+EnvironmentFile=/etc/visabel/simulator.env
+Environment=WORKER_EXECUTOR=simulator
+Environment=WORKER_TUNNEL=none
+ExecStart=/usr/bin/env WORKER_EXECUTOR=simulator WORKER_TUNNEL=none /usr/bin/node src/index.js
+Restart=on-failure
+RestartSec=15
+TimeoutStopSec=90
 NoNewPrivileges=true
 PrivateTmp=true
-ProtectSystem=full
-ReadWritePaths=/opt/visabel/worker /tmp
+PrivateDevices=true
+ProtectSystem=strict
+ProtectHome=true
+RestrictAddressFamilies=AF_INET AF_INET6
+InaccessiblePaths=-/run/docker.sock -/run/user
+CapabilityBoundingSet=
+UMask=0077
 
 [Install]
 WantedBy=multi-user.target
