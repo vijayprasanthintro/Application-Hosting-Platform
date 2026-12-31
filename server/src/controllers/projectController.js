@@ -51,8 +51,11 @@ function validateComponent(component, label, errors) {
   if (component.outputDir !== undefined && component.outputDir !== '' && !isRelativePath(component.outputDir)) {
     errors.push({ field: `${label}.outputDir`, message: 'Output directory must be a relative path inside the repository.' });
   }
-  if (component.healthCheckPath !== undefined && component.healthCheckPath !== '' && !String(component.healthCheckPath).startsWith('/')) {
-    errors.push({ field: `${label}.healthCheckPath`, message: 'Health check path must start with "/".' });
+  for (const field of ['healthCheckPath','authCheckPath']) {
+    const route=component[field];
+    if(route && (typeof route!=='string' || !/^\/(?!\/)[a-zA-Z0-9_./~-]{0,180}$/.test(route) ||
+        route.split('/').some(part=>['.','..'].includes(part)) || (field==='authCheckPath' && !route.startsWith('/api/'))))
+      errors.push({field:label+'.'+field,message:'Use a local route without a query. Protected paths must start with /api/.'});
   }
   if (component.port !== undefined && component.port !== '' && component.port !== null && !isPort(component.port)) {
     errors.push({ field: `${label}.port`, message: 'Port must be between 1 and 65535.' });
@@ -69,6 +72,7 @@ function buildComponentInput(source, { withBuild = true, withStart = false, with
   if (withOutput && source.outputDir !== undefined) out.outputDir = String(source.outputDir || '').trim();
   if (source.spaFallback !== undefined) out.spaFallback = Boolean(source.spaFallback);
   if (withStart && source.startCommand !== undefined) out.startCommand = String(source.startCommand || '').trim();
+  if (withHealth && source.authCheckPath!==undefined)out.authCheckPath=String(source.authCheckPath || '').trim();
   if (withHealth && source.healthCheckPath !== undefined) out.healthCheckPath = String(source.healthCheckPath || '').trim();
   if (withPort && source.port !== undefined && source.port !== '' && source.port !== null) out.port = Number(source.port);
   return out;
@@ -119,7 +123,7 @@ const createProject = asyncHandler(async (req, res) => {
   }
   const workspaceRoot = req.body.workspaceRoot === undefined ? '' : String(req.body.workspaceRoot || '').trim();
   if (workspaceRoot && workspaceRoot !== '.' && !isRelativePath(workspaceRoot)) {
-    errors.push({ field: 'workspaceRoot', message: 'Workspace root must be a relative path inside the repository (or "." / empty for repository root).' });
+    errors.push({ field: 'workspaceRoot', message: 'Workspace root must be a relative path inside the repository ("." for repository root or empty for component directory).' });
   }
   validateComponent(req.body.frontend, 'frontend', errors);
   validateComponent(req.body.backend, 'backend', errors);
@@ -136,7 +140,7 @@ const createProject = asyncHandler(async (req, res) => {
     framework: data.framework,
     repoUrl,
     branch: data.branch || 'main',
-    workspaceRoot: workspaceRoot === '.' ? '' : workspaceRoot,
+    workspaceRoot,
     frontend: { enabled: DEFAULT_FRONTEND_BY_TYPE[data.type], ...(buildComponentInput(req.body.frontend, { withBuild: true, withOutput: true }) || {}) },
     backend: { enabled: DEFAULT_BACKEND_BY_TYPE[data.type], ...(buildComponentInput(req.body.backend, { withStart: true, withHealth: true, withPort: true }) || {}) },
   });
@@ -191,8 +195,8 @@ const updateProject = asyncHandler(async (req, res) => {
   }
   if (body.workspaceRoot !== undefined) {
     const wr = String(body.workspaceRoot || '').trim();
-    if (wr && wr !== '.' && !isRelativePath(wr)) errors.push({ field: 'workspaceRoot', message: 'Workspace root must be a relative path inside the repository (or "." / empty for repository root).' });
-    else updates.workspaceRoot = wr === '.' ? '' : wr;
+    if (wr && wr !== '.' && !isRelativePath(wr)) errors.push({ field: 'workspaceRoot', message: 'Workspace root must be a relative path inside the repository ("." for repository root or empty for component directory).' });
+    else updates.workspaceRoot = wr;
   }
 
   validateComponent(body.frontend, 'frontend', errors);

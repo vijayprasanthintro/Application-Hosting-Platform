@@ -4,6 +4,17 @@ const path = require('node:path');
 const tunnel = require('./tunnel');
 const {setTimeout:delay}=require('node:timers/promises');
 const handles=new Map();
+function checkHealth(response,jsonRequired) {
+  if(!response.contentType.toLowerCase().includes('json')){
+    if(jsonRequired)throw Error('Expected a JSON API health response.');
+    return;
+  }
+  const data=JSON.parse(response.text);
+  if(!data || typeof data!=='object' || data.ok===false || data.ready===false ||
+    /^(?:failed|error|unhealthy|unavailable|down)$/i.test(data.status) ||
+    (jsonRequired && data.ok!==true && data.ready!==true && !/^(?:ok|healthy|ready|up)$/i.test(data.status)))
+    throw Error('API not ready.');
+}
 
 function nginxConfig({spaFallback,backendPort}) {
   if (backendPort!=null && (!Number.isInteger(backendPort)||backendPort<1||backendPort>65535)) throw Error('Invalid upstream port.');
@@ -36,7 +47,7 @@ async function probe(url,{signal,request=fetch,attempts=6,allowDenied=false}={})
       const timeout=AbortSignal.timeout(4500);
       const response=await request(url,{redirect:'manual',signal:signal?AbortSignal.any([signal,timeout]):timeout});
       const code=response.status;
-      if(!response.ok && !(allowDenied && [401,403].includes(code)))throw Error('HTTP '+code);
+      if(!response.ok && !(allowDenied && [401,403].includes(code))){await response.body?.cancel();throw Error('HTTP '+code);}
       const reader=response.body?.getReader();
       let text='';
       if(reader) {
@@ -57,11 +68,11 @@ async function probe(url,{signal,request=fetch,attempts=6,allowDenied=false}={})
 }
 async function verifyRoutes({frontend,backend,settings,signal,request,attempts,publicOnly=false}) {
   const opts={signal,request,attempts},result={};
-  const path=routePath(settings.backend?.healthCheckPath || '/');
+  const path=routePath(backend ? settings.backend?.healthCheckPath || '/' : '/');
   const api=path==='/api'||path.startsWith('/api/')?path:path==='/'?'/api/health':null;
   if(backend && !publicOnly) {
     const be=await probe(backend+(frontend && api?api:path),opts);
-    if(be.contentType.includes('text/html') && frontend)throw Error('Backend health must be an API response.');
+    checkHealth(be,!!frontend);
     result.backend={status:be.status,code:be.code};
   }
   if(frontend) {
@@ -69,31 +80,36 @@ async function verifyRoutes({frontend,backend,settings,signal,request,attempts,p
     if(!fe.contentType.includes('text/html') || !/<(?:html|body|!doctype|div|main|head)\b/i.test(fe.text))
       throw Error('Frontend index missing.');
     const assets=[...fe.text.matchAll(/(?:src|href)=["']([^"']+\.(?:js|css)(?:\?[^"']*)?)["']/gi)];
-    for (const [,src] of assets.slice(0,8)) {
+    if(assets.length>64)throw Error('Asset probe limit exceeded.');
+    let verified=0;
+    for (const [,src] of assets) {
       const url=new URL(src,frontend);
       if(url.origin!==new URL(frontend).origin)continue;
       const asset=await probe(url.href,opts);
-      if(asset.contentType.includes('text/html') || !asset.text)throw Error('Static asset unavailable.');
+      if(!/(?:javascript|text\/css)/i.test(asset.contentType) || !asset.text)throw Error('Static asset unavailable.');
+      verified++;
     }
     if(settings.frontend.spaFallback!==false) {
       const deep=await probe(frontend+'/visabel-route-probe',opts);
       if(deep.text!==fe.text)throw Error('SPA deep link did not serve application shell.');
     }
-    result.frontend={status:fe.status,code:fe.code};
+    if(settings.frontend.buildCommand && !verified)throw Error('No local static assets verified.');
+    result.frontend={status:fe.status,code:fe.code,assetsVerified:true,spaVerified:settings.frontend.spaFallback!==false};
     if(backend) {
       if(!api)throw Error('Full-stack API health path must begin with /api/.');
       let upstream;
       try {
         upstream=await probe(frontend+api+'?visabel_probe=1',opts);
         if(upstream.contentType.includes('text/html') || !upstream.text) throw Error('API returned the frontend shell.');
-        if(upstream.contentType.includes('json') && JSON.parse(upstream.text)?.ok===false)throw Error('API not ready.');
-        if(settings.backend.authCheckPath) {
-          const auth=routePath(settings.backend.authCheckPath);
+        checkHealth(upstream,true);
+        {
+          const auth=routePath(settings.backend.authCheckPath || '/api/auth/me');
           if(!auth.startsWith('/api/'))throw Error('Authentication probe must be under /api/.');
           const check=await probe(frontend+auth,{...opts,allowDenied:true});
-          if(![401,403].includes(check.code))throw Error('Protected API path did not require authentication.');
+          if(![401,403].includes(check.code) || check.contentType.includes('text/html'))throw Error('Protected API path did not require authentication.');
         }
       } catch(e) {throw Object.assign(Error('API proxy verification failed: '+e.message),{phase:'healthcheck',component:'frontend'});}
+      result.frontend.authVerified=true;
       result.frontend.proxyVerified=true;
     }
   }

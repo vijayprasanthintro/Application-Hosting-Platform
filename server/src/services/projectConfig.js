@@ -50,6 +50,7 @@ function resolveDeploymentConfig(project) {
     merged.rootDir = (project.backend && project.backend.rootDir) || '';
     merged.port = Number((project.backend && project.backend.port) || defaults.backend.port);
     merged.healthCheckPath = (project.backend && project.backend.healthCheckPath) || defaults.backend.healthCheckPath;
+    merged.authCheckPath=project.backend?.authCheckPath || (result.frontend?.enabled && merged.enabled ? '/api/auth/me' : '');
     result.backend = merged;
   }
   return result;

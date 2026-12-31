@@ -387,6 +387,24 @@ async function reportJobStatus({jobId,workerId,leaseId,update}) {
   if (deployment.cancelRequested && !['cancelled','failed'].includes(to)) throw ApiError.conflict('Deployment cancelled.');
   const before = deployment.status;
   const simulated = job.executor === 'simulator' || Boolean(update.simulated);
+  if(to==='ready' && !simulated) {
+    const snapshot=deployment.configSnapshot,health=update.components?.frontend?.healthCheck;
+    for(const kind of ['frontend','backend']){
+      const enabled=snapshot[kind]?.enabled, c=update.components?.[kind];
+      if(enabled && (c?.status!=='ready' || c.healthCheck?.status!=='healthy' ||
+         !Number.isInteger(c.healthCheck?.code) || c.healthCheck.code<200 || c.healthCheck.code>=300 ||
+         !/^[a-f0-9]{64}$/.test(c.containerRef) || !/^[a-f0-9]{64}$/.test(c.network) || !/^[a-f0-9]{16}$/.test(c.generation)))
+        throw ApiError.badRequest('Missing verified component or resource ownership evidence.');
+      if(!enabled && c)throw ApiError.badRequest('Unexpected component.');
+    }
+    if(snapshot.frontend?.enabled && (health?.assetsVerified!==true ||
+       (snapshot.frontend.spaFallback!==false && health.spaVerified!==true) ||
+       (snapshot.backend?.enabled && (health.proxyVerified!==true || health.authVerified!==true ||
+          update.components.frontend.network!==update.components.backend.network ||
+          update.components.frontend.generation!==update.components.backend.generation))))
+      throw ApiError.badRequest('Required routing checks incomplete.');
+    update.healthCheck=health || update.components.backend.healthCheck;
+  }
   const patch = {status:to,workerId,executor:job.executor,simulated};
   if (to === 'building' || to === 'deploying') {
     patch.startedAt = deployment.startedAt || new Date();
@@ -402,7 +420,8 @@ async function reportJobStatus({jobId,workerId,leaseId,update}) {
   }
   if (update.containerRef) patch.containerRef=String(update.containerRef);
   if (update.components) patch.components=update.components;
-  if (update.healthCheck) patch.healthCheck={status:update.healthCheck.status,code:update.healthCheck.code,checkedAt:new Date()};
+  if(simulated || to==='stopped')patch.healthCheck=null;
+  else if (update.healthCheck) patch.healthCheck={status:update.healthCheck.status,code:update.healthCheck.code,checkedAt:new Date()};
   if (to === 'ready') patch.url = simulated ? null : publicLink(update,deployment);
   const terminal=TERMINAL_STATUSES.includes(to);
   if (terminal) {

@@ -24,6 +24,7 @@ const backendConfigSchema = new mongoose.Schema({
   buildCommand: { type: String, default: '', trim: true },
   startCommand: { type: String, default: '', trim: true },
   port: { type: Number, default: 3000 },
+  authCheckPath: {type:String,default:'',trim:true},
   healthCheckPath: { type: String, default: '/', trim: true },
 }, { _id: false });
 

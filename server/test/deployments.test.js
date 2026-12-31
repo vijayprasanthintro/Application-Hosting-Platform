@@ -252,7 +252,13 @@ test('full-stack component status, service health and URLs persist for dashboard
     frontend: { status: 'ready', url: 'https://demo.example.com', publicUrl: 'https://demo.example.com', localUrl: 'http://127.0.0.1:41000', healthCheck: { status: 'healthy', code: 200 }, publicVerified: true },
     backend: { status: 'ready', url: 'https://demo.example.com', publicUrl: 'https://demo.example.com', localUrl: 'http://127.0.0.1:41001', healthCheck: { status: 'healthy', code: 200 }, publicVerified: true },
   };
-  await workerFetch(`/api/worker/v1/jobs/${jobId}/status`, {
+  for(const [i,c] of Object.values(components).entries())Object.assign(c,{network:'a'.repeat(64),generation:'b'.repeat(16),containerRef:String(i).repeat(64)});
+  const ready=()=>workerFetch('/api/worker/v1/jobs/'+jobId+'/status',{method:'POST',workerId,body:{status:'ready',components}});
+  assert.equal((await ready()).status,400);
+  Object.assign(components.frontend.healthCheck,{assetsVerified:true,spaVerified:true,proxyVerified:true});
+  assert.equal((await ready()).status,400);
+  components.frontend.healthCheck.authVerified=true;
+  await workerFetch('/api/worker/v1/jobs/'+jobId+'/status', {
     method: 'POST', workerId,
     body: { status: 'ready', workerId, url: 'https://demo.example.com', components, healthCheck: { status: 'healthy', code: 200 } },
   });
@@ -411,4 +417,12 @@ test('worker log retry is deduplicated and URI userinfo and structured secrets a
   for(let i=0;i<2;i++)assert.equal((await workerFetch(base+'/logs',{method:'POST',workerId,body})).body.stored,1);
   const logs=(await apiFetch('/api/deployments/'+id+'/logs',{cookies:user.cookies})).body.lines;
   assert.equal(logs.length,1);assert.doesNotMatch(logs[0].line,/fixture|private-string/);
+});
+
+test('root workspace and protected route persist across the worker contract',async()=>{
+  const p=await createProject(user,{type:'mern',workspaceRoot:'.',frontend:{enabled:true,rootDir:'web'},backend:{enabled:true,rootDir:'api',healthCheckPath:'/api/status',authCheckPath:'/api/account'}});
+  await createDeployment(user,p.id);
+  const {config}=(await workerFetch('/api/worker/v1/jobs/pending',{method:'GET',workerId})).body.payload;
+  assert.equal(config.workspaceRoot,'.');assert.equal(config.backend.authCheckPath,'/api/account');
+  assert.equal(config.backend.healthCheckPath,'/api/status');assert.equal(config.frontend.rootDir,'web');
 });

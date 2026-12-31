@@ -22,7 +22,7 @@ function emptyForm() {
     branch: 'main',
     workspaceRoot: '',
     frontend: { enabled: true, rootDir: '', installCommand: 'npm install', buildCommand: 'npm run build', outputDir: 'dist', spaFallback: true },
-    backend: { enabled: false, rootDir: '', installCommand: 'npm install', buildCommand: '', startCommand: 'npm start', port: 3000, healthCheckPath: '/' },
+    backend: { enabled: false, rootDir: '', installCommand: 'npm install', buildCommand: '', startCommand: 'npm start', port: 3000, healthCheckPath: '/', authCheckPath:'' },
   };
 }
 
@@ -302,7 +302,11 @@ export function ProjectForm({ initial, onSubmit, submitLabel = 'Create project',
                 <input id="be-health" className="input" value={form.backend.healthCheckPath} onChange={(e) => setComponent('backend', 'healthCheckPath', e.target.value)} placeholder="/" />
               </div>
             </div>
-            <span className="hint">The worker respects this port and verifies the health check path before marking the deployment Ready.</span>
+            {form.frontend.enabled && <div className="field">
+              <label htmlFor="be-protected">Protected API route</label>
+              <input id="be-protected" className="input" value={form.backend.authCheckPath || ''} onChange={e=>setComponent('backend','authCheckPath',e.target.value)} placeholder="/api/auth/me" />
+              <span className="hint">Full-stack checks expect 401 or 403 here without a session. The default is /api/auth/me. Use an API health route that returns JSON. A health path of / uses /api/health in full-stack mode.</span>
+            </div>}
           </div>
         </div>
       ) : null}
