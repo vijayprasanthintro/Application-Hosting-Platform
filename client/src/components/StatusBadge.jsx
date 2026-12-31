@@ -12,12 +12,12 @@ const ACTIVE = new Set(['queued', 'building', 'deploying']);
 
 export function StatusBadge({ status, simulated, title }) {
   const value = status || 'queued';
-  const label = LABELS[value] || value;
+  const label = simulated && value==='ready' ? 'Simulation complete' : LABELS[value] || value;
   return (
-    <span className={`badge badge-${value}${ACTIVE.has(value) ? ' badge-pulse' : ''}`} title={title || undefined}>
+    <span className={`badge badge-${simulated && value==='ready' ? 'violet' : value}${ACTIVE.has(value) ? ' badge-pulse' : ''}`} title={title || undefined}>
       <span className="dot" aria-hidden="true" />
       {label}
-      {simulated ? ' · sim' : ''}
+      {simulated && value!=='ready' ? ' · simulation' : ''}
     </span>
   );
 }

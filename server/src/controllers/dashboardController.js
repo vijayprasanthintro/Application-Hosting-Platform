@@ -8,13 +8,14 @@ const { DEPLOYMENT_STATUSES } = require('../config/constants');
 
 const overview = asyncHandler(async (req, res) => {
   const userId = req.user._id;
-  const [projects, deployments, latest] = await Promise.all([
+  const [projects, deployments, latest, readyReal] = await Promise.all([
     Project.countDocuments({ userId }),
     Deployment.aggregate([
       { $match: { userId } },
       { $group: { _id: '$status', count: { $sum: 1 } } },
     ]),
     Deployment.find({ userId }).sort({ createdAt: -1 }).limit(6).lean(),
+    Deployment.countDocuments({userId,status:'ready',simulated:false,executor:'docker','healthCheck.status':'healthy'}),
   ]);
 
   const byStatus = Object.fromEntries(DEPLOYMENT_STATUSES.map((s) => [s, 0]));
@@ -31,7 +32,7 @@ const overview = asyncHandler(async (req, res) => {
   res.json({
     stats: {
       projects,
-      deployments: { total: totalDeployments, byStatus },
+      deployments: { total: totalDeployments, readyReal, byStatus },
     },
     recentDeployments: latest.map((d) => ({
       ...Deployment.hydrate(d).toClient(),

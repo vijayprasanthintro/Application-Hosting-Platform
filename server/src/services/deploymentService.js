@@ -446,7 +446,7 @@ async function reportJobStatus({jobId,workerId,leaseId,update}) {
   if (terminal) {
     const receipt=patch.receipt;
     await jobService.finish(job,receipt.status,patch.error?.message,receipt.retryMs,receipt.storage && !!receipt.retryMs);
-    await activityService.record(deployment.userId,'deployment.'+to,'Deployment '+to,{deploymentId:String(subjectId),simulated});
+    await activityService.record(deployment.userId,'deployment.'+to,(simulated?'Simulation ':'Deployment ')+to,{deploymentId:String(subjectId),simulated});
   }
   return updated;
 }

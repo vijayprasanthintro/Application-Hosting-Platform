@@ -1,3 +1,4 @@
+import { verifiedUrl } from '../utils/deployment';
 import { useMemo, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { endpoints } from '../services/api';
@@ -72,8 +73,8 @@ export function Deployments() {
                   <td>
                     <div className="row" style={{ gap: 6 }}>
                       <Link className="btn btn-ghost btn-sm" to={`/deployments/${d.id}`}>Details</Link>
-                      {d.status === 'ready' && d.url ? (
-                        <a className="btn btn-secondary btn-sm" href={d.url} target="_blank" rel="noreferrer">Open</a>
+                      {verifiedUrl(d) ? (
+                        <a className="btn btn-secondary btn-sm" href={verifiedUrl(d)} target="_blank" rel="noreferrer">Open</a>
                       ) : null}
                     </div>
                   </td>

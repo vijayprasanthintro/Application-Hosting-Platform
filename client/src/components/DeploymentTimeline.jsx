@@ -32,7 +32,7 @@ export function DeploymentTimeline({ deployment }) {
     },
     {
       key: 'health',
-      title: failed ? 'Deployment failed' : stopped ? 'Deployment stopped' : cancelled ? 'Deployment cancelled' : 'Health check passed · Ready',
+      title: failed ? 'Deployment failed' : stopped ? 'Deployment stopped' : cancelled ? 'Deployment cancelled' : deployment.simulated ? 'Simulation complete' : ready ? 'Health checks passed' : 'Verify health',
       time: finishedAt,
       state: ready ? 'done' : (failed || cancelled || stopped ? 'error' : 'pending'),
     },

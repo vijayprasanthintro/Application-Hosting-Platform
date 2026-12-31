@@ -45,7 +45,7 @@ export function Dashboard() {
   const stats = data.stats;
   const recent = data.recentDeployments || [];
   const active = (stats.deployments.byStatus.queued || 0) + (stats.deployments.byStatus.building || 0) + (stats.deployments.byStatus.deploying || 0);
-  const ready = stats.deployments.byStatus.ready || 0;
+  const ready = stats.deployments.readyReal || 0;
 
   return (
     <div className="stack" style={{ gap: 24 }}>
@@ -64,7 +64,7 @@ export function Dashboard() {
         <StatCard label="Projects" value={stats.projects} foot={stats.projects === 0 ? 'Create your first project' : 'Repositories connected'} />
         <StatCard label="Deployments" value={stats.deployments.total} foot="All time" />
         <StatCard label="Active" value={active} foot="Queued, building or deploying" />
-        <StatCard label="Ready" value={ready} foot="Live deployments" />
+        <StatCard label="Ready" value={ready} foot="Passed service checks" />
       </div>
 
       {!data.hasData ? (

@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { Link, NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom';
 import { useAuth } from '../context/AuthContext';
 import { ToastStack } from '../components/ToastStack';
@@ -26,6 +26,31 @@ export function DashboardLayout() {
 
   useEffect(() => { setMenuOpen(false); }, [location.pathname]);
 
+  const panel=useRef(null);
+  const toggle=useRef(null);
+  useEffect(()=>{
+    if(!menuOpen)return;
+    const query=window.matchMedia('(max-width: 860px)');
+    const close=()=>setMenuOpen(false);
+    const previous=document.body.style.overflow;
+    document.body.style.overflow='hidden';
+    const controls=Array.from(panel.current.querySelectorAll('button,a'));
+    controls[0]?.focus();
+    const key=e=>{
+      if(e.key==='Escape')close();
+      if(e.key!=='Tab')return;
+      if(e.shiftKey && document.activeElement===controls[0]){e.preventDefault();controls.at(-1)?.focus();}
+      else if(!e.shiftKey && document.activeElement===controls.at(-1)){e.preventDefault();controls[0]?.focus();}
+    };
+    document.addEventListener('keydown',key);
+    query.addEventListener('change',close);
+    return ()=>{
+      document.body.style.overflow=previous;
+      document.removeEventListener('keydown',key);
+      query.removeEventListener('change',close);
+      toggle.current?.focus();
+    };
+  },[menuOpen]);
   usePolling(async () => {
     try {
       const data = await endpoints.workerStatus();
@@ -43,12 +68,13 @@ export function DashboardLayout() {
   return (
     <div className="dash">
       {menuOpen ? <div className="sidebar-scrim" onClick={() => setMenuOpen(false)} /> : null}
-      <aside className={`sidebar${menuOpen ? ' open' : ''}`}>
+      <aside ref={panel} id="dashboard-nav" aria-label="Workspace" className={`sidebar${menuOpen ? ' open' : ''}`}>
+        <button type="button" className="dash-menu-btn btn btn-ghost nav-close" aria-label="Close navigation" onClick={()=>setMenuOpen(false)}>×</button>
         <Link to="/dashboard" className="logo">
           <span className="logo-mark">V</span>
           VISABEL
         </Link>
-        <nav className="side-nav">
+        <nav aria-label="Main navigation" onClick={()=>setMenuOpen(false)} className="side-nav">
           {NAV.map((item) => (
             <NavLink
               key={item.to}
@@ -80,6 +106,7 @@ export function DashboardLayout() {
           <button
             type="button"
             className="btn btn-ghost btn-sm dash-menu-btn"
+            ref={toggle} aria-expanded={menuOpen} aria-controls="dashboard-nav"
             aria-label="Toggle navigation"
             onClick={() => setMenuOpen((v) => !v)}
           >

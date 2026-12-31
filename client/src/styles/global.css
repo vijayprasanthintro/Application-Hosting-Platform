@@ -465,3 +465,32 @@ code, pre { font-family: var(--font-mono); font-size: 0.86em; }
   .rca-confidence .rca-label { grid-column: 1 / -1; }
   .rca-meter { grid-column: 1 / -1; }
 }
+
+/* Dashboard navigation, log readability and recovery actions */
+.dash-main, .dash-content, .detail-grid > *, .recovery-card > * { min-width: 0; }
+.dash-main { background: radial-gradient(ellipse at 92% 0, #ececff 0, transparent 34rem), var(--ink-50); }
+.topbar { background: rgba(255,255,255,.9); backdrop-filter: blur(16px); }
+:where(a, button, input, textarea, select, [tabindex]):focus-visible {
+  outline: 3px solid var(--violet-500); outline-offset: 3px;
+}
+.recovery-card {
+  display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+  gap: 18px; padding: 22px 24px; margin-block: 18px; border: 1px solid var(--violet-200);
+  background: linear-gradient(120deg,#fff,var(--violet-50)); border-radius: 16px;
+}
+.recovery-card h3 { margin: 0 0 6px; }
+.recovery-card p { max-width: 62ch; margin: 6px 0 0; color: var(--ink-600); font-size: .9rem; }
+.recovery-card .row, .card-head { flex-wrap: wrap; }
+.alert, .banner, .kv dd, .rca-card, .card-sub { overflow-wrap: anywhere; }
+.nav-close { position: absolute; right: 12px; top: 14px; font-size: 1.2rem; }
+@media (max-width: 860px) {
+  .sidebar { width: min(86vw,300px); height: 100dvh; visibility: hidden; }
+  .sidebar.open { visibility: visible; }
+  .sidebar .side-link, .dash-menu-btn { min-height: 44px; min-width: 44px; }
+  .sidebar-scrim { backdrop-filter: blur(3px); }
+  .table-responsive { overflow-x: auto; }
+  .recovery-card { padding: 16px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation-duration: .01ms !important; animation-iteration-count: 1 !important; transition-duration: .01ms !important; scroll-behavior: auto !important; }
+}

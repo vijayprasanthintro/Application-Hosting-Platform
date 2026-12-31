@@ -94,7 +94,7 @@ const listProjects = asyncHandler(async (req, res) => {
     const last = latestByProject.get(String(p._id));
     out.lastDeployment = last ? {
       id: String(last._id), status: last.status, simulated: last.simulated,
-      createdAt: last.createdAt, url: last.url, logsAvailable: last.logsAvailable,
+      createdAt: last.createdAt, url: Deployment.hydrate(last).toClient().url, publicVerified:Deployment.hydrate(last).toClient().publicVerified, logsAvailable: last.logsAvailable,
     } : null;
     return out;
   });

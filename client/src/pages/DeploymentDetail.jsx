@@ -1,4 +1,6 @@
-﻿import { useCallback, useEffect, useRef, useState } from 'react';
+import { verifiedUrl, mergeLines } from '../utils/deployment';
+import { RecoveryPanel } from '../components/RecoveryPanel';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { endpoints } from '../services/api';
 import { useAsync, usePolling } from '../hooks/useAsync';
@@ -23,7 +25,7 @@ function formatBytes(value) {
 }
 
 function Meta({ label, value, mono }) {
-  return (<><dt>{label}</dt><dd className={mono ? 'mono' : ''}>{value ?? 'ΓÇö'}</dd></>);
+  return (<><dt>{label}</dt><dd className={mono ? 'mono' : ''}>{value ?? '—'}</dd></>);
 }
 
 export function DeploymentDetail() {
@@ -31,11 +33,14 @@ export function DeploymentDetail() {
   const navigate = useNavigate();
   const { success, error: toastError } = useToast();
   const [busy, setBusy] = useState(false);
+  const [confirmRetry,setConfirmRetry]=useState(false);
   const [confirmStop, setConfirmStop] = useState(false);
 
   const [lines, setLines] = useState([]);
   const [logsInfo, setLogsInfo] = useState({ available: false, note: null });
   const maxSeq = useRef(0);
+  const current=useRef(deploymentId);
+  current.current=deploymentId;
   const logsRef = useRef(null);
 
   const { data, error, loading, reload } = useAsync(() => endpoints.deployment(deploymentId), [deploymentId]);
@@ -43,8 +48,9 @@ export function DeploymentDetail() {
   const fetchLogs = useCallback(async () => {
     try {
       const res = await endpoints.deploymentLogs(deploymentId, maxSeq.current);
+      if(current.current!==deploymentId) return;
       if (res.lines && res.lines.length) {
-        setLines((prev) => [...prev, ...res.lines].slice(-3000));
+        setLines((prev) => mergeLines(prev,res.lines));
         maxSeq.current = res.lines[res.lines.length - 1].seq;
       }
       setLogsInfo({ available: Boolean(res.available), note: res.note || null });
@@ -54,12 +60,14 @@ export function DeploymentDetail() {
   }, [deploymentId]);
 
   useEffect(() => {
+    setConfirmRetry(false);
+    setConfirmStop(false);
     setLines([]);
     setLogsInfo({ available: false, note: null });
     maxSeq.current = 0;
   }, [deploymentId]);
 
-  usePolling(() => { reload(); }, 3000, { enabled: Boolean(data) });
+  usePolling(reload, 3000, { enabled: Boolean(data) });
   usePolling(fetchLogs, 2500, { enabled: Boolean(data) });
 
   const deployment = data?.deployment || null;
@@ -80,8 +88,9 @@ export function DeploymentDetail() {
     }
   };
 
-  if (loading && !data) return <LoadingBlock label="Loading deploymentΓÇª" />;
-  if (error && !data) return <ErrorBanner error={error} onRetry={reload} />;
+  if (data && data.deployment?.id!==deploymentId && !error) return <LoadingBlock label="Loading deployment" />;
+  if (loading && !data) return <LoadingBlock label="Loading deployment…" />;
+  if (error && data?.deployment?.id!==deploymentId) return <ErrorBanner error={error} onRetry={reload} />;
   if (!deployment) return null;
 
   const isActive = ACTIVE.has(deployment.status);
@@ -89,16 +98,13 @@ export function DeploymentDetail() {
   const components = deployment.components && typeof deployment.components === 'object' ? deployment.components : {};
   const frontendComponent = components.frontend || null;
   const backendComponent = components.backend || null;
-  const localUrl = (frontendComponent && frontendComponent.localUrl) || (backendComponent && backendComponent.localUrl) || null;
-  const publicUrl = deployment.url && String(deployment.url).startsWith('https://') && (frontendComponent?.publicVerified ?? backendComponent?.publicVerified ?? true)
-    ? deployment.url
-    : null;
+  const publicUrl = verifiedUrl(deployment);
   const publicUrlProvisioningError = frontendComponent?.publicUrlError || backendComponent?.publicUrlError || null;
 
   const copyDeploymentUrl = async () => {
-    if (!deployment.url) return;
+    if (!publicUrl) return;
     try {
-      await navigator.clipboard.writeText(deployment.url);
+      await navigator.clipboard.writeText(publicUrl);
       success('Deployment URL copied.');
     } catch (err) {
       toastError(err.message || 'Could not copy deployment URL.');
@@ -118,15 +124,15 @@ export function DeploymentDetail() {
           </div>
         </div>
         <div className="row wrap">
-          {deployment.status === 'ready' && deployment.url ? (
-            <a className="btn btn-secondary btn-sm" href={deployment.url} target="_blank" rel="noreferrer">Open deployment</a>
+          {publicUrl ? (
+            <a className="btn btn-secondary btn-sm" href={publicUrl} target="_blank" rel="noreferrer">Open deployment</a>
           ) : null}
-          {deployment.status === 'ready' && deployment.url ? (
+          {publicUrl ? (
             <button type="button" className="btn btn-secondary btn-sm" disabled={busy} onClick={copyDeploymentUrl}>Copy URL</button>
           ) : null}
           {isActive ? (
             <button type="button" className="btn btn-danger-outline btn-sm" disabled={busy}
-              onClick={() => runAction(() => endpoints.cancelDeployment(deployment.id), 'Deployment cancelled.')}>Cancel</button>
+              onClick={() => runAction(() => endpoints.cancelDeployment(deployment.id), 'Cancellation requested.')}>Cancel</button>
           ) : null}
           {deployment.status === 'ready' ? (
             <button type="button" className="btn btn-secondary btn-sm" disabled={busy || Boolean(deployment.pendingAction)}
@@ -136,7 +142,7 @@ export function DeploymentDetail() {
             <button type="button" className="btn btn-primary btn-sm" disabled={busy || Boolean(deployment.pendingAction)}
               onClick={() => runAction(() => endpoints.restartDeployment(deployment.id), 'Restart queued.')}>Restart</button>
           ) : null}
-          <button type="button" className="btn btn-primary btn-sm" disabled={busy}
+          <button type="button" className="btn btn-primary btn-sm" disabled={busy || isActive || Boolean(deployment.pendingAction)}
             onClick={() => runAction(async () => {
               const res = await endpoints.redeploy(deployment.projectId);
               navigate(`/deployments/${res.deployment.id}`);
@@ -146,17 +152,16 @@ export function DeploymentDetail() {
 
       {simulated ? (
         <div className="banner" role="status">
-          <span aria-hidden="true">ΓÜá</span>
+          <span aria-hidden="true">!</span>
           <div>
-            <strong>Simulated deployment.</strong> This deployment was processed by the simulator worker. Its logs are
-            illustrative and its URL does not resolve to a real server.
+            <strong>Simulation only.</strong> This workflow does not build, host or publish an application.
           </div>
         </div>
       ) : null}
 
       {deployment.status === 'queued' && workerStatus && workerStatus.mode === 'unavailable' ? (
         <div className="banner" role="status">
-          <span aria-hidden="true">ΓÜÖ</span>
+          <span aria-hidden="true">•</span>
           <div>
             <strong>Waiting for a worker.</strong> {deployment.executionNote || workerStatus.note}
           </div>
@@ -182,26 +187,35 @@ export function DeploymentDetail() {
       ) : null}
 
       {deployment.pendingAction ? (
-        <div className="alert alert-info"><div>{deployment.pendingAction}ΓÇª this may take a moment.</div></div>
+        <div className="alert alert-info"><div>{deployment.pendingAction}… this may take a moment.</div></div>
       ) : null}
 
       {deployment.status === 'failed' && deployment.rootCauseAnalysis ? (
         <RootCausePanel analysis={deployment.rootCauseAnalysis} error={deployment.error} />
       ) : null}
 
+      {deployment.executionNote && deployment.status!=='queued' && <div className="banner" role="status">{deployment.executionNote}</div>}
+      <RecoveryPanel deployment={deployment} recovery={data.recovery} busy={busy} onRetry={()=>setConfirmRetry(true)} />
+      {confirmRetry && <ConfirmDialog title="Start a recovery attempt?" confirmLabel="Retry deployment" busy={busy}
+        message="Queue a separate deployment of the current branch with the latest project settings. The original failure and logs will stay available."
+        onCancel={()=>setConfirmRetry(false)} onConfirm={()=>runAction(async()=>{
+          const result=await endpoints.recoverDeployment(deployment.id);
+          setConfirmRetry(false);
+          navigate('/deployments/'+result.deployment.id);
+        })} />}
       <div className="detail-grid">
         <div className="card card-flush">
           <div className="card-head" style={{ padding: '18px 20px 0' }}>
             <h3 style={{ margin: 0 }}>Build logs</h3>
             <div className="row" style={{ gap: 8 }}>
               {isActive ? <Spinner /> : null}
-              <span className="card-sub">{isActive ? 'StreamingΓÇª' : logsInfo.available ? 'Complete' : 'Not started'}</span>
+              <span className="card-sub">{isActive ? 'Streaming…' : logsInfo.available ? 'Captured' : 'Not started'}</span>
             </div>
           </div>
           <div style={{ padding: '14px 20px 20px' }}>
             <LogViewer
               lines={lines}
-              emptyMessage={isActive ? 'Waiting for the worker to start producing outputΓÇª' : (logsInfo.note || 'No log output was produced for this deployment.')}
+              emptyMessage={isActive ? 'Waiting for the worker to start producing output…' : (logsInfo.note || 'No log output was produced for this deployment.')}
             />
           </div>
         </div>
@@ -235,25 +249,19 @@ export function DeploymentDetail() {
           <div className="card">
             <div className="card-head"><h3>Details</h3></div>
             <dl className="kv">
-              <Meta label="Status" value={StatusLabel(deployment.status)} />
+              <Meta label="Status" value={simulated ? 'Simulation' : StatusLabel(deployment.status)} />
               <Meta label="Project" value={<Link to={`/projects/${deployment.projectId}`}>{deployment.projectName}</Link>} />
               <Meta label="Repository" value={repoLabel(deployment.source?.repoUrl)} mono />
               <Meta label="Branch" value={deployment.source?.branch} mono />
               <Meta label="Commit" value={shortSha(deployment.source?.commitSha)} mono />
               {deployment.source?.commitMessage ? <Meta label="Message" value={deployment.source.commitMessage} /> : null}
-              <Meta label="Executor" value={deployment.executor || (simulated ? 'simulator' : 'ΓÇö')} />
+              <Meta label="Executor" value={deployment.executor || (simulated ? 'simulator' : '—')} />
               <Meta label="Worker" value={deployment.workerId} mono />
               <Meta label="Triggered" value={formatDateTime(deployment.createdAt)} />
               {deployment.startedAt ? <Meta label="Started" value={formatDateTime(deployment.startedAt)} /> : null}
               {deployment.finishedAt ? <Meta label="Finished" value={formatDateTime(deployment.finishedAt)} /> : null}
               {deployment.startedAt ? <Meta label="Duration" value={durationBetween(deployment.startedAt, deployment.finishedAt)} /> : null}
               {deployment.healthCheck ? <Meta label="Health check" value={`${deployment.healthCheck.status}${deployment.healthCheck.code ? ` (HTTP ${deployment.healthCheck.code})` : ''}`} /> : null}
-              {localUrl ? (
-                <Meta label="Local URL" value={<a href={localUrl} target="_blank" rel="noreferrer" className="mono">{localUrl}</a>} />
-              ) : null}
-              {deployment.url ? (
-                <Meta label="Deployment URL" value={<a href={deployment.url} target="_blank" rel="noreferrer" className="mono">{deployment.url}</a>} />
-              ) : null}
               {publicUrl ? (
                 <Meta label="Public HTTPS URL" value={<a href={publicUrl} target="_blank" rel="noreferrer" className="mono">{publicUrl}</a>} />
               ) : null}

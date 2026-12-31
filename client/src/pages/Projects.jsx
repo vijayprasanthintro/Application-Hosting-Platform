@@ -1,3 +1,4 @@
+import { verifiedUrl } from '../utils/deployment';
 import { useMemo, useState } from 'react';
 import { Link, useNavigate } from 'react-router-dom';
 import { endpoints } from '../services/api';
@@ -40,8 +41,8 @@ function ProjectCard({ project, onDeploy, deployingId }) {
         <button type="button" className="btn btn-primary btn-sm" onClick={() => onDeploy(project)} disabled={busy || !project.repoUrl}>
           {busy ? <Spinner /> : null} Deploy
         </button>
-        {last && last.status === 'ready' && last.url ? (
-          <a className="btn btn-secondary btn-sm" href={last.url} target="_blank" rel="noreferrer">Open</a>
+        {last && verifiedUrl(last) ? (
+          <a className="btn btn-secondary btn-sm" href={verifiedUrl(last)} target="_blank" rel="noreferrer">Open</a>
         ) : null}
         <Link className="btn btn-ghost btn-sm" to={`/projects/${project.id}`}>Manage</Link>
       </div>

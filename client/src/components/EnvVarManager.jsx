@@ -69,14 +69,14 @@ export function EnvVarManager({ projectId, env = [], onChange }) {
   const [adding, setAdding] = useState(false);
   const [busy, setBusy] = useState(false);
   const [formError, setFormError] = useState(null);
-  const [form, setForm] = useState({ name: '', value: '', scope: 'both', isSecret: true });
+  const [form, setForm] = useState({ name: '', value: '', scope: 'backend', isSecret: true });
 
   const [search, setSearch] = useState('');
   const [scopeFilter, setScopeFilter] = useState('all');
 
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkText, setBulkText] = useState('');
-  const [bulkScope, setBulkScope] = useState('both');
+  const [bulkScope, setBulkScope] = useState('backend');
   const [bulkSecret, setBulkSecret] = useState(true);
   const [bulkBusy, setBulkBusy] = useState(false);
   const [bulkResult, setBulkResult] = useState(null);
@@ -92,7 +92,7 @@ export function EnvVarManager({ projectId, env = [], onChange }) {
 
   const bulkPreview = useMemo(() => parseEnvText(bulkText), [bulkText]);
 
-  const openAdd = () => { setForm({ name: '', value: '', scope: 'both', isSecret: true }); setFormError(null); setAdding(true); };
+  const openAdd = () => { setForm({ name: '', value: '', scope: 'backend', isSecret: true }); setFormError(null); setAdding(true); };
   const openEdit = (entry) => { setForm({ name: entry.name, value: '', scope: entry.scope, isSecret: entry.isSecret }); setFormError(null); setEditing(entry); };
   const closeModal = () => { setAdding(false); setEditing(null); setFormError(null); };
 
@@ -141,7 +141,7 @@ export function EnvVarManager({ projectId, env = [], onChange }) {
 
   const openBulk = () => {
     setBulkText('');
-    setBulkScope('both');
+    setBulkScope('backend');
     setBulkSecret(true);
     setBulkResult(null);
     setBulkOpen(true);
@@ -185,7 +185,7 @@ export function EnvVarManager({ projectId, env = [], onChange }) {
       <div className="card-head" style={{ padding: '18px 20px 0' }}>
         <div>
           <h3 style={{ margin: 0 }}>Environment variables</h3>
-          <span className="card-sub">Secrets are encrypted at rest and redacted from build logs.</span>
+          <span className="card-sub">Only backend runtimes receive secrets. Frontend variables are public and must be marked plain.</span>
         </div>
         <div className="row" style={{ gap: 8 }}>
           <button type="button" className="btn btn-secondary btn-sm" onClick={openBulk}>Bulk import</button>
@@ -280,7 +280,7 @@ export function EnvVarManager({ projectId, env = [], onChange }) {
           <div className="grid-2">
             <div className="field">
               <label htmlFor="env-scope">Scope</label>
-              <select id="env-scope" className="select" value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>
+              <select id="env-scope" className="select" disabled={form.isSecret} value={form.scope} onChange={(e) => setForm({ ...form, scope: e.target.value })}>
                 <option value="both">Frontend + Backend</option>
                 <option value="frontend">Frontend</option>
                 <option value="backend">Backend</option>
@@ -289,7 +289,7 @@ export function EnvVarManager({ projectId, env = [], onChange }) {
             <div className="field" style={{ justifyContent: 'flex-end' }}>
               <label htmlFor="env-secret">Visibility</label>
               <label className="checkbox-row" htmlFor="env-secret">
-                <input id="env-secret" type="checkbox" checked={form.isSecret} onChange={(e) => setForm({ ...form, isSecret: e.target.checked })} />
+                <input id="env-secret" type="checkbox" checked={form.isSecret} onChange={(e) => setForm({ ...form, isSecret:e.target.checked, scope:e.target.checked?'backend':form.scope })} />
                 Store as secret
               </label>
             </div>
@@ -330,7 +330,7 @@ export function EnvVarManager({ projectId, env = [], onChange }) {
           <div className="grid-2">
             <div className="field">
               <label htmlFor="bulk-scope">Scope for imported variables</label>
-              <select id="bulk-scope" className="select" value={bulkScope} onChange={(e) => setBulkScope(e.target.value)}>
+              <select id="bulk-scope" className="select" disabled={bulkSecret} value={bulkScope} onChange={(e) => setBulkScope(e.target.value)}>
                 <option value="both">Frontend + Backend</option>
                 <option value="backend">Backend only</option>
                 <option value="frontend">Frontend only</option>
@@ -339,7 +339,7 @@ export function EnvVarManager({ projectId, env = [], onChange }) {
             <div className="field" style={{ justifyContent: 'flex-end' }}>
               <label>Visibility</label>
               <label className="checkbox-row">
-                <input type="checkbox" checked={bulkSecret} onChange={(e) => setBulkSecret(e.target.checked)} />
+                <input type="checkbox" checked={bulkSecret} onChange={(e) => {setBulkSecret(e.target.checked);if(e.target.checked)setBulkScope('backend');}} />
                 Store as secrets (mask values)
               </label>
             </div>

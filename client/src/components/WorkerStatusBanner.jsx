@@ -7,9 +7,7 @@ export function WorkerStatusBanner({ workerStatus }) {
       <div className="banner" role="status">
         <span aria-hidden="true">⚠</span>
         <div>
-          <strong>Simulation mode:</strong> the connected worker is a simulator. Deployments are labelled
-          {' '}<em>SIMULATED</em> and their URLs (ending in <code>.visabel.test</code>) do not resolve. Connect a Docker
-          worker on the deployment machine for real builds.
+          <strong>Simulation mode.</strong> You can try the workflow here. No application or public URL will be created.
         </div>
       </div>
     );

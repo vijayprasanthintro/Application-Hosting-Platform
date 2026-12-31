@@ -1,3 +1,4 @@
+import { verifiedUrl } from '../utils/deployment';
 import { useCallback, useEffect, useState } from 'react';
 import { Link, useNavigate, useParams } from 'react-router-dom';
 import { endpoints } from '../services/api';
@@ -37,8 +38,8 @@ function Overview({ project, latest, onDeploy, onRedeploy, actionBusy }) {
               <DeploymentTimeline deployment={latest} />
               <div className="hero-actions" style={{ justifyContent: 'flex-start', marginTop: 8 }}>
                 <Link className="btn btn-secondary btn-sm" to={`/deployments/${latest.id}`}>View logs</Link>
-                {latest.status === 'ready' && latest.url ? (
-                  <a className="btn btn-secondary btn-sm" href={latest.url} target="_blank" rel="noreferrer">Open site</a>
+                {verifiedUrl(latest) ? (
+                  <a className="btn btn-secondary btn-sm" href={verifiedUrl(latest)} target="_blank" rel="noreferrer">Open site</a>
                 ) : null}
                 <button type="button" className="btn btn-primary btn-sm" onClick={onRedeploy} disabled={actionBusy}>
                   {actionBusy ? <Spinner /> : null} Redeploy

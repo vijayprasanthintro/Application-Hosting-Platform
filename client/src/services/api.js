@@ -135,6 +135,7 @@ export const endpoints = {
   },
   createDeployment: (projectId) => api.post('/deployments', { projectId }),
   redeploy: (projectId) => api.post('/deployments/redeploy', { projectId }),
+  recoverDeployment: (id) => api.post('/deployments/'+id+'/recover',{confirm:true,action:'retry-current-config'}),
   cancelDeployment: (id) => api.post(`/deployments/${id}/cancel`),
   stopDeployment: (id) => api.post(`/deployments/${id}/stop`),
   restartDeployment: (id) => api.post(`/deployments/${id}/restart`),

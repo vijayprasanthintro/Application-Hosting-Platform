@@ -1,7 +1,7 @@
 import { useState } from 'react';
 
 const STATUS_META = {
-  completed: { label: 'Analysis complete', badge: 'badge-violet' },
+  completed: { label: 'Probable cause', badge: 'badge-violet' },
   insufficient_evidence: { label: 'Insufficient evidence', badge: 'badge-building' },
   unknown: { label: 'Cause not identified', badge: 'badge-neutral' },
 };
