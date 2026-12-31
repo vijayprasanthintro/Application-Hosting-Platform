@@ -1,9 +1,7 @@
 process.env.NODE_ENV = 'test';
-process.env.JWT_SECRET = 'test-jwt-secret-for-automated-tests-only';
-process.env.WORKER_SHARED_SECRET = 'test-worker-secret-for-automated-tests-only';
-process.env.ENCRYPTION_KEY = 'test-encryption-key-for-automated-tests-only';
 
 const mongoose = require('mongoose');
+const {verifyTestDatabase}=require('../src/config/isolation');
 const config = require('../src/config/env');
 const createApp = require('../src/app');
 const { resetLimiters } = require('../src/middleware/rateLimit');
@@ -12,13 +10,10 @@ let server;
 let baseUrl;
 
 async function startTestServer() {
-  // Force a dedicated test DB name to avoid colliding with a running dev/prod worker
-  // or wiping non-test data when MONGODB_URI/TEST_MONGODB_URI point to the same cluster.
-  const dbName = process.env.TEST_MONGODB_DB_NAME || 'visabel_test';
-  await mongoose.connect(config.testMongoUri, { serverSelectionTimeoutMS: 8000, dbName });
+  await require('../src/config/db').connectDB();
   const app = createApp();
   await new Promise((resolve) => {
-    server = app.listen(0, resolve);
+    server = app.listen(0, '127.0.0.1', resolve);
   });
   const { port } = server.address();
   baseUrl = `http://127.0.0.1:${port}`;
@@ -31,11 +26,7 @@ async function stopTestServer() {
 }
 
 async function resetDatabase() {
-  const expectedDbName = process.env.TEST_MONGODB_DB_NAME || 'visabel_test';
-  const connectedDbName = mongoose.connection.db && mongoose.connection.db.databaseName;
-  if (connectedDbName !== expectedDbName) {
-    throw new Error(`Refusing to reset database "${connectedDbName || '(unknown)'}"; expected test database "${expectedDbName}".`);
-  }
+  await verifyTestDatabase(mongoose.connection, process.env);
   const collections = await mongoose.connection.db.collections();
   for (const collection of collections) await collection.deleteMany({});
   resetLimiters();

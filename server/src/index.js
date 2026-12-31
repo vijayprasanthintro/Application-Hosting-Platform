@@ -1,13 +1,12 @@
-const config = require('./config/env');
-const { connectDB } = require('./config/db');
-const createApp = require('./app');
-const logger = require('./utils/logger');
-
 async function main() {
+  const config = require('./config/env');
+  const {connectDB} = require('./config/db');
+  const createApp = require('./app');
+  const logger = require('./utils/logger');
   await connectDB();
   const app = createApp();
-  const server = app.listen(config.port,"0.0.0.0", () => {
-    logger.info(`VISABEL API listening on http://localhost:${config.port}`);
+  const server = app.listen(config.port,config.host, () => {
+    logger.info(`VISABEL API listening on http://${config.host}:${config.port}`);
     logger.info(`Client origin: ${config.clientOrigin}`);
     logger.info(`GitHub integration: ${require('./services/githubService').isConfigured() ? 'configured' : 'not configured (see docs/github-setup.md)'}`);
   });
@@ -24,6 +23,7 @@ async function main() {
 }
 
 main().catch((err) => {
-  logger.error('Failed to start VISABEL API', err);
+  const cause = /querySrv|queryTxt/.test(err.message) ? 'DNS discovery failed. Check approved DNS settings.' : /^Missing or invalid setting: [A-Z_ /]+$/.test(err.message) ? err.message : 'Check database connectivity and configuration.';
+  console.error('VISABEL API startup failed. ' + cause);
   process.exit(1);
 });

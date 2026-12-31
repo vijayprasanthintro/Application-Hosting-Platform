@@ -29,15 +29,15 @@ function createApp() {
   app.use(cookieParser());
   app.use(ensureCsrfCookie);
 
-  app.get('/api/health', async (req, res) => {
-    let db = 'ok';
-    try {
-      const mongoose = require('mongoose');
-      if (mongoose.connection.readyState !== 1) db = 'disconnected';
-    } catch { db = 'unknown'; }
-    let workerStatus = null;
-    try { workerStatus = await deploymentService.getWorkerStatus(); } catch { workerStatus = { mode: 'unavailable', workers: [] }; }
-    res.json({ ok: true, name: 'visabel', db, deploymentMode: workerStatus.mode, workers: workerStatus.workers.length });
+  app.get('/api/live', (_req, res) => res.json({ ok: true }));
+  app.get('/api/health', async (_req, res) => {
+    const ok = await require('./config/db').databaseReady();
+    let status = { mode: 'unavailable', workers: [] };
+    if (ok) {
+      try { status = await deploymentService.getWorkerStatus(); } catch {}
+    }
+    res.status(ok ? 200 : 503).json({ ok, name: 'visabel', db: ok ? 'ok' : 'unavailable',
+      deploymentMode: status.mode, workers: status.workers.length });
   });
 
   // Worker endpoints authenticate with the shared secret, not browser CSRF tokens.

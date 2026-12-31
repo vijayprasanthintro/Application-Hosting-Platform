@@ -22,7 +22,7 @@ function readApiProxyTarget() {
       const value = line.slice(eq + 1).trim().replace(/^["']|["']$/g, '');
       if (!value) continue;
       if (key === 'VITE_API_PROXY_TARGET') return value;
-      if (key === 'PORT') return `http://localhost:${value}`;
+      if (key === 'PORT') return `http://127.0.0.1:${value}`;
     }
   } catch { /* ignore */ }
   return null;
@@ -31,11 +31,12 @@ function readApiProxyTarget() {
 export default defineConfig({
   plugins: [react()],
   server: {
+    host: '127.0.0.1',
     port: 5173,
     strictPort: false,
     proxy: {
       '/api': {
-        target: readApiProxyTarget() || 'http://localhost:5000',
+        target: readApiProxyTarget() || 'http://127.0.0.1:5050',
         changeOrigin: true,
       },
     },
