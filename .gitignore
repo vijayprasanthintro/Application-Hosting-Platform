@@ -11,3 +11,12 @@ npm-debug.log*
 Thumbs.db
 .vscode/*
 !.vscode/extensions.json
+client/dist-*/
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+*.tgz
+*.zip

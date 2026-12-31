@@ -4,15 +4,15 @@
   "private": true,
   "description": "VISABEL — Connect. Deploy. Launch. Full-stack deployment platform (MERN).",
   "scripts": {
-    "install:all": "npm --prefix server install && npm --prefix worker install && npm --prefix client install",
+    "install:all": "npm --prefix server ci && npm --prefix worker ci && npm --prefix client ci",
     "dev:server": "npm --prefix server run dev",
     "dev:client": "npm --prefix client run dev",
     "dev:worker": "npm --prefix worker run dev",
     "build": "npm --prefix client run build",
-    "test": "npm --prefix server test && npm --prefix worker test",
+    "test": "node --test tools/test/locks.test.cjs && npm --prefix server test && npm --prefix worker test && npm --prefix client test",
     "start": "npm --prefix server start"
   },
   "engines": {
-    "node": ">=20"
+    "node": ">=22.13.0"
   }
 }
