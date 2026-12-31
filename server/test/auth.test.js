@@ -133,3 +133,12 @@ test('logout clears the session', async () => {
   const res = await apiFetch('/api/auth/me', { cookies: { visabel_token: '' } });
   assert.equal(res.status, 401);
 });
+
+test('logout revokes the issued session and leaves independent logins active',async()=>{
+  const a=await createUserClient({email:'sessions@example.test'});
+  const b=await apiFetch('/api/auth/login',{method:'POST',cookies:a.cookies,body:{email:a.email,password:a.password}});
+  assert.equal(b.status,200);
+  assert.equal((await apiFetch('/api/auth/logout',{method:'POST',cookies:a.cookies})).status,200);
+  assert.equal((await apiFetch('/api/auth/me',{cookies:a.cookies})).status,401);
+  assert.equal((await apiFetch('/api/auth/me',{cookies:b.cookies})).status,200);
+});

@@ -13,7 +13,7 @@ function isConfigured() {
 
 function setupInstructions() {
   return [
-    'Create a GitHub OAuth App: GitHub â†’ Settings â†’ Developer settings â†’ OAuth Apps â†’ New OAuth App.',
+    'Create an OAuth app under Developer settings on GitHub.',
     `Set "Authorization callback URL" to ${config.github.callbackUrl}.`,
     'Copy the Client ID into GITHUB_CLIENT_ID and the Client secret into GITHUB_CLIENT_SECRET in your .env file.',
     'Restart the API server.',

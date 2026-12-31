@@ -48,6 +48,7 @@ const login = asyncHandler(async (req, res) => {
 });
 
 const logout = asyncHandler(async (req, res) => {
+  await require('../middleware/auth').revokeSession(req);
   clearAuthCookies(res);
   res.json({ ok: true });
 });

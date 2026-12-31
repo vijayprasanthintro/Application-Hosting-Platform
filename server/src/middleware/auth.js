@@ -1,3 +1,5 @@
+const {randomUUID}=require('node:crypto');
+const RevokedSession=require('../models/RevokedSession');
 const jwt = require('jsonwebtoken');
 const config = require('../config/env');
 const ApiError = require('../utils/ApiError');
@@ -15,8 +17,8 @@ function readToken(req) {
   return { token: null, fromCookie: false };
 }
 
-function signToken(user, issued = Math.floor(Date.now() / 1000)) {
-  return jwt.sign({ sub: String(user._id), email: user.email, sid: user.sessionVersion || 0, issued }, config.jwtSecret, {
+function signToken(user, issued = Math.floor(Date.now() / 1000), jti=randomUUID()) {
+  return jwt.sign({ sub: String(user._id), email: user.email, sid: user.sessionVersion || 0, issued, jti }, config.jwtSecret, {
     expiresIn: config.jwtExpiresIn,
   });
 }
@@ -57,7 +59,7 @@ function maybeRenewSession(req, res, user, payload) {
     if (lifetime <= 0) return;
     const remaining = expiresAt - now;
     if (remaining > lifetime / 2) return;
-    res.cookie(TOKEN_COOKIE, signToken(user, payload.issued || payload.iat), authCookieOptions());
+    res.cookie(TOKEN_COOKIE, signToken(user, payload.issued || payload.iat,sessionId(payload)), authCookieOptions());
   } catch { /* session renewal must never fail a request */ }
 }
 
@@ -75,9 +77,26 @@ async function loadUserFromToken(token) {
   if (!issued || !payload.exp || Date.now() - issued * 1000 > SESSION_MAX_AGE_MS) {
     throw ApiError.unauthorized('Please sign in again.', 'SESSION_EXPIRED');
   }
-  const user = await User.findById(payload.sub).select('+passwordHash');
+  if(await RevokedSession.exists({_id:sessionId(payload)})) throw ApiError.unauthorized('Session ended.','SESSION_INVALID');
+  const user = await User.findById(payload.sub);
   if (!user || (payload.sid || 0) !== user.sessionVersion) throw ApiError.unauthorized('Account no longer exists.', 'SESSION_INVALID');
   return { user, payload };
+}
+
+function sessionId(payload){
+  return payload.jti || 'legacy-'+payload.sub+'-'+(payload.issued || payload.iat);
+}
+
+async function revokeSession(req){
+  const {token}=readToken(req);
+  if(!token)return;
+  let payload;
+  try { payload=jwt.verify(token,config.jwtSecret,{algorithms:['HS256']}); }
+  catch { return; }
+  const issued=Number(payload.issued || payload.iat);
+  if(!issued || Date.now() - issued*1000 > SESSION_MAX_AGE_MS)return;
+  await RevokedSession.updateOne({_id:sessionId(payload)},
+    {$setOnInsert:{expiresAt:new Date(issued*1000+SESSION_MAX_AGE_MS)}},{upsert:true});
 }
 
 async function requireAuth(req, res, next) {
@@ -105,4 +124,4 @@ async function optionalAuth(req, res, next) {
   next();
 }
 
-module.exports = { requireAuth, optionalAuth, signToken, loadUserFromToken, maybeRenewSession, authCookieOptions, TOKEN_COOKIE };
+module.exports = { revokeSession, requireAuth, optionalAuth, signToken, loadUserFromToken, maybeRenewSession, authCookieOptions, TOKEN_COOKIE };
